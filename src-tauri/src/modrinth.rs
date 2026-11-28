@@ -219,20 +219,20 @@ pub async fn install(ctx: &Ctx, inst: &Instance, project_id: &str, version_id: O
     }
     net::download_all(&ctx.http, dls, task, "content", ctx.concurrency, true).await?;
     // Індекс читаємо заново: поки качали, в збірку могли встановити інше.
-    let mut index = content::Index::load(&ctx.paths, &inst.id);
-    for (filename, meta) in metas {
-        // Іншу версію того самого проєкту прибираємо, щоб не було дублікатів. Лише тепер, коли нова
-        // вже на диску: обірване завантаження не лишає збірку без мода.
-        for old in index.files_of(&meta.project_id) {
-            if old != filename {
-                let _ = std::fs::remove_file(folder.join(&old));
-                let _ = std::fs::remove_file(folder.join(format!("{old}.disabled")));
-                index.remove(kind, &old);
+    content::Index::update(&ctx.paths, &inst.id, |index| {
+        for (filename, meta) in metas {
+            // Іншу версію того самого проєкту прибираємо, щоб не було дублікатів. Лише тепер, коли нова
+            // вже на диску: обірване завантаження не лишає збірку без мода.
+            for old in index.files_of(&meta.project_id) {
+                if old != filename {
+                    let _ = std::fs::remove_file(folder.join(&old));
+                    let _ = std::fs::remove_file(folder.join(format!("{old}.disabled")));
+                    index.remove(kind, &old);
+                }
             }
+            index.set(kind, &filename, meta);
         }
-        index.set(kind, &filename, meta);
-    }
-    index.save(&ctx.paths, &inst.id)?;
+    })?;
     Ok(result)
 }
 

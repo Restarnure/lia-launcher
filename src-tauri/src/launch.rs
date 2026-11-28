@@ -391,10 +391,11 @@ pub fn spawn(
             let _ = std::fs::remove_file(m);
         }
         ctx.emit("game", json!({ "instanceId": game2.instance_id, "state": "exited", "code": code, "killed": killed, "crash": crash }));
+        // Одразу, а не після паузи: інакше повторний запуск за ці 2 с втратив би свою LAN-сесію.
+        on_exit(Exit { instance_id: game2.instance_id.clone(), code, started, crash });
         // Нативні .dll звільняються не миттєво після виходу процесу.
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let _ = std::fs::remove_dir_all(&natives_dir);
-        on_exit(Exit { instance_id: game2.instance_id.clone(), code, started, crash });
     });
     Ok(game)
 }

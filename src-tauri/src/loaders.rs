@@ -187,6 +187,11 @@ pub async fn pick(ctx: &Ctx, loader: &str, mc: &str) -> Result<String> {
 
 /// Встановлює модлоадер і повертає id профілю запуску в versions/.
 pub async fn install(ctx: &Ctx, loader: &str, mc: &str, version: Option<&str>, task: &Arc<Task>) -> Result<String> {
+    // libraries/ і versions/ спільні для всіх збірок: два інсталятори Forge одночасно пишуть ті самі jar.
+    // ponytail: один замок на всі модлоадери, встановлення рідкісні.
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _g = LOCK.lock().await;
+    task.check()?;
     check_id(mc)?;
     let version = match version {
         Some(v) => v.to_string(),

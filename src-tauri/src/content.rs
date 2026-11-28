@@ -79,6 +79,18 @@ impl Index {
         util::write_json(&Self::path(paths, id), self)
     }
 
+    /// Прочитати, змінити й записати під одним замком: два паралельні встановлення інакше
+    /// загублять запис одне одного.
+    pub fn update<T>(paths: &Paths, id: &str, f: impl FnOnce(&mut Index) -> T) -> Result<T> {
+        // ponytail: один замок на всі збірки, записи короткі й рідкі.
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = Self::load(paths, id);
+        let r = f(&mut index);
+        index.save(paths, id)?;
+        Ok(r)
+    }
+
     fn key(kind: Kind, file: &str) -> String {
         format!("{}/{}", kind.folder(), base_name(file))
     }
@@ -233,16 +245,14 @@ pub fn toggle(paths: &Paths, inst_id: &str, kind: Kind, file: &str) -> Result<St
 
 pub fn remove(paths: &Paths, inst_id: &str, kind: Kind, file: &str) -> Result<()> {
     let p = item_path(paths, inst_id, kind, file)?;
-    if trash::delete(&p).is_err() {
+    // Світ чи тека без кошика не стирається мовчки. Окремий файл мода можна видалити й так.
+    if let Err(e) = trash::delete(&p) {
         if p.is_dir() {
-            std::fs::remove_dir_all(&p)?;
-        } else {
-            std::fs::remove_file(&p)?;
+            return Err(err("io", format!("не вдалося перемістити в кошик: {e}")));
         }
+        std::fs::remove_file(&p)?;
     }
-    let mut index = Index::load(paths, inst_id);
-    index.remove(kind, file);
-    index.save(paths, inst_id)
+    Index::update(paths, inst_id, |i| i.remove(kind, file))
 }
 
 /// Копіює файли, перетягнуті у вікно або вибрані в діалозі.

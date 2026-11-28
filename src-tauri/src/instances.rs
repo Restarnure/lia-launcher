@@ -154,10 +154,8 @@ pub fn delete(paths: &Paths, id: &str) -> Result<()> {
     if !dir.exists() {
         return Ok(());
     }
-    if trash::delete(&dir).is_err() {
-        std::fs::remove_dir_all(&dir).ctx(|| dir.display().to_string())?;
-    }
-    Ok(())
+    // Без запасного remove_dir_all: якщо кошик недоступний (мережевий диск), світи не стираємо мовчки.
+    trash::delete(&dir).map_err(|e| err("io", format!("не вдалося перемістити збірку в кошик: {e}. Видаліть теку вручну: {}", dir.display())))
 }
 
 pub fn duplicate(paths: &Paths, id: &str, copy_suffix: &str) -> Result<Instance> {
@@ -171,6 +169,8 @@ pub fn duplicate(paths: &Paths, id: &str, copy_suffix: &str) -> Result<Instance>
         let _ = std::fs::remove_dir_all(paths.instance_dir(&new_id));
         return Err(e);
     }
+    // Інакше «Опублікувати» в копії випустило б нову версію оригінальної збірки.
+    let _ = std::fs::remove_file(paths.instance_dir(&new_id).join("lia-publish.json"));
     // Копія стає звичайною збіркою: кнопка закріпленого сервера й далі веде в оригінал.
     let inst = Instance { id: new_id, name, created: util::now_ms(), last_played: None, play_time: 0, featured: None, ..src };
     save(paths, &inst)?;

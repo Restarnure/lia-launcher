@@ -385,11 +385,14 @@ pub async fn instance_set_icon_file(state: S<'_>, id: String, path: String) -> R
 
 #[tauri::command]
 pub async fn instance_delete(state: S<'_>, id: String) -> Result<()> {
-    if launch::get(&id).is_some() || state.preparing.lock().unwrap().contains(&id) {
+    // Busy, а не лише перевірка: інакше запуск чи оновлення почнеться, поки тека їде в кошик.
+    let _busy = Busy::new(&state.preparing, &id)?;
+    if launch::get(&id).is_some() {
         return Err(err("busy", "збірка зараз запущена"));
     }
     let paths = state.ctx().paths;
-    tokio::task::spawn_blocking(move || instances::delete(&paths, &id)).await.map_err(|e| err("io", e.to_string()))??;
+    let i = id.clone();
+    tokio::task::spawn_blocking(move || instances::delete(&paths, &i)).await.map_err(|e| err("io", e.to_string()))??;
     state.app.emit("instances-changed", ()).ok();
     Ok(())
 }
@@ -480,6 +483,8 @@ async fn selected_account(state: &AppState) -> Result<Account> {
         Ok(false) => {}
         // Без мережі граємо зі старим токеном: одиночна гра працює, онлайн-сервери ні.
         Err(Error::Net(_)) => {}
+        // Оновлення почалось заздалегідь, а старий токен ще дійсний: збій Xbox не має блокувати гру.
+        Err(_) if acc.ms.as_ref().is_some_and(|m| m.expires_at > util::now_ms()) => {}
         Err(e) => return Err(e),
     }
     Ok(list[idx].clone())
@@ -489,11 +494,12 @@ async fn selected_account(state: &AppState) -> Result<Account> {
 /// (ціною офіційних онлайн-серверів у цьому запуску). Офлайн-нік з ЛІЯ ID входить через ЛІЮ завжди.
 pub async fn launch_instance(state: Arc<AppState>, id: String, server: Option<(String, u16)>, world: Option<String>, friends: bool) -> Result<()> {
     let ctx = state.ctx();
+    // Busy до читання збірки: інакше видалення встигло б між перевіркою й запуском.
+    let busy = Busy::new(&state.preparing, &id)?;
     let inst = instances::get(&ctx.paths, &id)?;
     if launch::get(&id).is_some() {
         return Err(err("already_running", "ця збірка вже запущена"));
     }
-    let busy = Busy::new(&state.preparing, &id)?;
     let settings = state.settings();
     let task = ctx.task_for(inst.name.clone(), &inst.id);
     let r: Result<()> = async {
@@ -731,24 +737,24 @@ pub async fn content_identify(state: S<'_>, id: String, kind: String) -> Result<
     let id2 = id.clone();
     let by_hash = tokio::task::spawn_blocking(move || content::hashes(&paths, &id2, kind, &unknown)).await.unwrap_or_default();
     let found = modrinth::identify(&ctx, &by_hash.keys().cloned().collect::<Vec<_>>()).await?;
-    let mut index = content::Index::load(&ctx.paths, &id);
-    for (hash, (v, p)) in found {
-        if let Some(file) = by_hash.get(&hash) {
-            index.set(
-                kind,
-                file,
-                content::Meta {
-                    project_id: p["id"].as_str().unwrap_or("").into(),
-                    version_id: v["id"].as_str().unwrap_or("").into(),
-                    version_number: v["version_number"].as_str().unwrap_or("").into(),
-                    title: p["title"].as_str().unwrap_or("").into(),
-                    icon_url: p["icon_url"].as_str().map(str::to_string),
-                    author: None,
-                },
-            );
+    content::Index::update(&ctx.paths, &id, |index| {
+        for (hash, (v, p)) in found {
+            if let Some(file) = by_hash.get(&hash) {
+                index.set(
+                    kind,
+                    file,
+                    content::Meta {
+                        project_id: p["id"].as_str().unwrap_or("").into(),
+                        version_id: v["id"].as_str().unwrap_or("").into(),
+                        version_number: v["version_number"].as_str().unwrap_or("").into(),
+                        title: p["title"].as_str().unwrap_or("").into(),
+                        icon_url: p["icon_url"].as_str().map(str::to_string),
+                        author: None,
+                    },
+                );
+            }
         }
-    }
-    index.save(&ctx.paths, &id)?;
+    })?;
     Ok(content::list(&ctx.paths, &id, kind))
 }
 
@@ -863,6 +869,10 @@ pub async fn mr_versions(state: S<'_>, id: String, loaders: Vec<String>, game_ve
 pub async fn mr_install(state: S<'_>, instance_id: String, project_id: String, version_id: Option<String>) -> Result<Vec<modrinth::Installed>> {
     let ctx = state.ctx();
     let inst = instances::get(&ctx.paths, &instance_id)?;
+    // Як у content_update: стару версію мода, яку тримає гра, не видалити, і їх стало б дві.
+    if launch::get(&instance_id).is_some() {
+        return Err(err("game_running", "закрийте гру, щоб встановити вміст"));
+    }
     let task = ctx.task_for(inst.name.clone(), &inst.id);
     let r = modrinth::install(&ctx, &inst, &project_id, version_id.as_deref(), &task).await;
     task.finish(&r);
@@ -1294,8 +1304,10 @@ fn valid_pack_id(id: &str) -> Result<()> {
 pub async fn lia_publish_plan(state: S<'_>, instance_id: String) -> Result<crate::packs::Plan> {
     let ctx = state.ctx();
     let inst = instances::get(&ctx.paths, &instance_id)?;
+    // Токен до задачі: інакше без сесії задача назавжди лишилась би «в процесі».
+    let token = lia_token()?;
     let task = ctx.task_for(inst.name.clone(), &inst.id);
-    let r = crate::packs::plan(&ctx, &inst, &lia_token()?, &task).await;
+    let r = crate::packs::plan(&ctx, &inst, &token, &task).await;
     task.finish(&r);
     r
 }
@@ -1317,8 +1329,9 @@ pub async fn lia_publish(
     }
     let ctx = state.ctx();
     let inst = instances::get(&ctx.paths, &instance_id)?;
+    let token = lia_token()?;
     let task = ctx.task_for(inst.name.clone(), &inst.id);
-    let r = crate::packs::publish(&ctx, &inst, &lia_token()?, &visibility, &description, pack_id, selection, share_options, &task).await;
+    let r = crate::packs::publish(&ctx, &inst, &token, &visibility, &description, pack_id, selection, share_options, &task).await;
     task.finish(&r);
     r
 }
@@ -1335,8 +1348,9 @@ async fn pack_owner(state: &AppState, id: &str) -> Result<String> {
 pub async fn lia_install_pack(state: S<'_>, pack_id: String) -> Result<Instance> {
     let ctx = state.ctx();
     let owner = pack_owner(&state, &pack_id).await?;
+    let token = lia_token()?;
     let task = ctx.task(owner.clone());
-    let r = crate::packs::install(&ctx, &lia_token()?, &pack_id, &owner, &task).await;
+    let r = crate::packs::install(&ctx, &token, &pack_id, &owner, &task).await;
     task.finish(&r);
     state.app.emit("instances-changed", ()).ok();
     r
@@ -1346,16 +1360,17 @@ pub async fn lia_install_pack(state: S<'_>, pack_id: String) -> Result<Instance>
 #[tauri::command]
 pub async fn lia_update_pack(state: S<'_>, instance_id: String) -> Result<Instance> {
     let ctx = state.ctx();
+    // Поки файли міняються, збірку не запустити й не видалити.
+    let _busy = Busy::new(&state.preparing, &instance_id)?;
     let mut inst = instances::get(&ctx.paths, &instance_id)?;
     let pack = crate::lia::pack_of(&inst).ok_or_else(|| err("invalid", "ця збірка не з ЛІЇ"))?;
     if launch::get(&instance_id).is_some() {
         return Err(err("already_running", "закрийте гру перед оновленням"));
     }
-    // Поки файли міняються, збірку не запустити й не видалити.
-    let _busy = Busy::new(&state.preparing, &instance_id)?;
     let owner = pack_owner(&state, &pack).await?;
+    let token = lia_token()?;
     let task = ctx.task_for(inst.name.clone(), &inst.id);
-    let r = crate::packs::update(&ctx, &lia_token()?, &mut inst, &owner, &task).await;
+    let r = crate::packs::update(&ctx, &token, &mut inst, &owner, &task).await;
     task.finish(&r);
     state.app.emit("instances-changed", ()).ok();
     r.map(|_| inst)

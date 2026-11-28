@@ -89,6 +89,12 @@ const CONTENT: &[&str] = &["mods", "resourcepacks", "shaderpacks", "datapacks"];
 /// Налаштування гравця: пишуться, лише якщо їх ще немає, і ніколи не видаляються.
 const KEEP: &[&str] = &["options.txt", "servers.dat", "optionsof.txt", "optionsshaders.txt"];
 
+/// Файли гравця: збірка кладе їх лише раз, далі не перезаписує й не видаляє (налаштування, світи).
+fn players(rel: &str) -> bool {
+    let p = rel.to_lowercase();
+    KEEP.contains(&p.as_str()) || p.starts_with("saves/")
+}
+
 fn top(rel: &str) -> &str {
     rel.split('/').next().unwrap_or(rel)
 }
@@ -527,7 +533,8 @@ pub async fn publish(ctx: &Ctx, inst: &Instance, token: &str, visibility: &str, 
                 Ok::<_, crate::error::Error>(())
             }
         })
-        .buffer_unordered(6);
+        // Сервер приймає не більше 4 завантажень одночасно на акаунт, п'яте отримає 429.
+        .buffer_unordered(4);
     while let Some(r) = ups.next().await {
         r?;
     }
@@ -662,7 +669,12 @@ async fn sync(ctx: &Ctx, inst: &mut Instance, pack: &str, m: &Manifest, prev: Op
     for f in &m.files {
         let dest = dest_of(&game, &f.path)?;
         // Без огляду на регістр: на Windows «Options.txt» це той самий файл.
-        if KEEP.contains(&f.path.to_lowercase().as_str()) && dest.exists() {
+        if players(&f.path) && dest.exists() {
+            continue;
+        }
+        // Світ із модпака кладеться лише в першому встановленні: в наявний світ не домішуємо регіони,
+        // а світ, який гравець видалив, не повертаємо.
+        if f.path.to_lowercase().starts_with("saves/") && (prev.is_some() || f.path.split('/').nth(1).is_some_and(|w| game.join("saves").join(w).exists())) {
             continue;
         }
         if let Some(url) = &f.url {
@@ -692,7 +704,7 @@ async fn sync(ctx: &Ctx, inst: &mut Instance, pack: &str, m: &Manifest, prev: Op
     // Прибираємо наприкінці: якщо завантаження обірветься, старі файли лишаться на місці.
     let now: HashSet<String> = m.files.iter().map(|f| f.path.to_lowercase()).collect();
     let gone: Vec<String> = match prev {
-        Some(s) => s.files.keys().filter(|p| !now.contains(&p.to_lowercase()) && !KEEP.contains(&p.to_lowercase().as_str())).cloned().collect(),
+        Some(s) => s.files.keys().filter(|p| !now.contains(&p.to_lowercase()) && !players(p)).cloned().collect(),
         // Збірка, встановлена до 1.1.5: тоді збірка замінювала теку mods повністю.
         None => std::fs::read_dir(game.join("mods"))
             .into_iter()
@@ -712,14 +724,21 @@ async fn sync(ctx: &Ctx, inst: &mut Instance, pack: &str, m: &Manifest, prev: Op
     apply_options(&game, m.options.as_ref(), prev.and_then(|s| s.options.as_ref()), prev.is_none() && inst.modpack.is_none())?;
 
     let changed = inst.mc_version != m.mc || inst.loader != m.loader || inst.loader_version != m.loader_version;
+    let version_id = if m.loader == "vanilla" {
+        None
+    } else if changed || inst.version_id.is_none() {
+        Some(loaders::install(ctx, &m.loader, &m.mc, m.loader_version.as_deref(), task).await?)
+    } else {
+        inst.version_id.clone()
+    };
+    // Свіжа копія: поки качали, гравець міг змінити назву, пам'ять чи Java, їх не затираємо.
+    if let Ok(fresh) = instances::get(&ctx.paths, &inst.id) {
+        *inst = fresh;
+    }
     inst.mc_version = m.mc.clone();
     inst.loader = m.loader.clone();
     inst.loader_version = m.loader_version.clone();
-    if m.loader == "vanilla" {
-        inst.version_id = None;
-    } else if changed || inst.version_id.is_none() {
-        inst.version_id = Some(loaders::install(ctx, &m.loader, &m.mc, m.loader_version.as_deref(), task).await?);
-    }
+    inst.version_id = version_id;
     instances::save(&ctx.paths, inst)?;
     let state = State { version: m.version, files: m.files.iter().map(|f| (f.path.clone(), f.sha1.clone())).collect(), options: m.options.clone() };
     util::write_json(&state_path(ctx, inst), &state)
@@ -761,7 +780,12 @@ pub async fn install(ctx: &Ctx, token: &str, id: &str, owner: &str, task: &Arc<T
 pub async fn update(ctx: &Ctx, token: &str, inst: &mut Instance, owner: &str, task: &Arc<Task>) -> Result<()> {
     let id = lia::pack_of(inst).ok_or_else(|| err("invalid", "ця збірка не з ЛІЇ"))?;
     let m = fetch_manifest(ctx, token, &id).await?;
-    let prev: Option<State> = util::read_json(&state_path(ctx, inst)).ok();
+    // Пошкоджений стан не можна плутати з відсутнім: для відсутнього sync прибирає зайві моди.
+    let sp = state_path(ctx, inst);
+    let prev: Option<State> = match sp.try_exists()? {
+        true => Some(util::read_json(&sp).map_err(|e| err("invalid", format!("файл стану збірки пошкоджено ({e}): {}", sp.display())))?),
+        false => None,
+    };
     sync(ctx, inst, &id, &m, prev.as_ref(), token, task).await?;
     inst.modpack = Some(pack_ref(&id, &m, owner));
     instances::save(&ctx.paths, inst)

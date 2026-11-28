@@ -28,8 +28,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         std::io::Write::write_all(&mut f, bytes)?;
         f.sync_all()
     };
-    write().ctx(|| tmp.display().to_string())?;
-    std::fs::rename(&tmp, path).ctx(|| path.display().to_string())
+    let r = write().ctx(|| tmp.display().to_string()).and_then(|_| std::fs::rename(&tmp, path).ctx(|| path.display().to_string()));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -115,7 +118,15 @@ pub fn slugify(name: &str) -> String {
     }
     out.truncate(40);
     let out = out.trim_end_matches('-').to_string();
-    if out.is_empty() { "zbirka".into() } else { out }
+    // CON, NUL, COM1 тощо Windows не дає як назву теки.
+    let reserved = matches!(out.as_str(), "con" | "prn" | "aux" | "nul") || (out.len() == 4 && (out.starts_with("com") || out.starts_with("lpt")) && out.as_bytes()[3].is_ascii_digit());
+    if out.is_empty() {
+        "zbirka".into()
+    } else if reserved {
+        format!("{out}-zbirka")
+    } else {
+        out
+    }
 }
 
 pub fn dir_size(path: &Path) -> u64 {
@@ -212,6 +223,9 @@ mod tests {
         assert_eq!(slugify("Мій світ 1.21"), "mii-svit-1-21");
         assert_eq!(slugify("Fabric + Sodium!"), "fabric-sodium");
         assert_eq!(slugify("!!!"), "zbirka");
+        assert_eq!(slugify("CON"), "con-zbirka");
+        assert_eq!(slugify("com1"), "com1-zbirka");
+        assert_eq!(slugify("comet"), "comet");
         assert_eq!(slugify("Щастя Їжака"), "shchastia-izhaka");
     }
 }

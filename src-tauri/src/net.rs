@@ -123,6 +123,16 @@ async fn try_download(http: &reqwest::Client, dl: &Dl, task: Option<&Task>) -> R
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dl.path.with_file_name(format!("{name}.{}-{n}.part", std::process::id()));
+    // Прибирає .part і тоді, коли future кинули посередині (помилка сусіднього завантаження в download_all).
+    struct Part(std::path::PathBuf, bool);
+    impl Drop for Part {
+        fn drop(&mut self) {
+            if !self.1 {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+    }
+    let mut part = Part(tmp.clone(), false);
     let mut file = tokio::fs::File::create(&tmp).await.ctx(|| tmp.display().to_string())?;
     let mut hasher = Sha1::new();
     let mut written = 0u64;
@@ -161,13 +171,13 @@ async fn try_download(http: &reqwest::Client, dl: &Dl, task: Option<&Task>) -> R
         Ok(())
     };
     if let Err(e) = verify() {
-        let _ = tokio::fs::remove_file(&tmp).await;
         if let Some(t) = task {
             t.sub(written);
         }
         return Err(e);
     }
     tokio::fs::rename(&tmp, &dl.path).await.ctx(|| dl.path.display().to_string())?;
+    part.1 = true;
     Ok(())
 }
 
