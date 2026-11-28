@@ -5,6 +5,8 @@ services:
     build: ./server
     container_name: lia-server
     restart: unless-stopped
+    # Без init сервер працює як PID 1, і SIGTERM його не зупиняє: docker stop чекав би 10 с і вбивав.
+    init: true
     # RESEND_API_KEY=… для листів ЛІЯ ID (без файлу пошта вимкнена).
     env_file:
       - path: ./lia.env

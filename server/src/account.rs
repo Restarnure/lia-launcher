@@ -13,7 +13,11 @@ use sha1::{Digest, Sha1};
 use std::time::Duration;
 
 const CODE_TTL: i64 = 15 * 60_000;
-const LOCK_AFTER: i64 = 8;
+/// Невдалих спроб з однієї адреси на акаунт, після яких ця адреса чекає LOCK_FOR.
+const LOCK_AFTER: u32 = 8;
+/// Невдалих спроб на акаунт з усіх адрес разом, після яких вхід закривається для всіх. Поріг високий:
+/// інакше будь-хто, знаючи нік, тримав би власника поза акаунтом.
+const LOCK_ACCOUNT_AFTER: i64 = 100;
 const LOCK_FOR: i64 = 15 * 60_000;
 /// Сесія лаунчера без використання довше — недійсна.
 pub const SESSION_IDLE: i64 = 90 * 24 * 3600_000;
@@ -47,6 +51,23 @@ pub fn verify_password(pass: &str, stored: &str) -> bool {
     let salt: Vec<u8> = (0..salt.len()).step_by(2).filter_map(|i| u8::from_str_radix(salt.get(i..i + 2)?, 16).ok()).collect();
     let mut out = [0u8; 32];
     argon2::Argon2::default().hash_password_into(pass.as_bytes(), &salt, &mut out).is_ok() && eq_ct(hex(&out).as_bytes(), hash.as_bytes())
+}
+
+/// Не більше 4 Argon2 одночасно: кожен бере ~19 МБ, а контейнер має 512 МБ.
+static ARGON: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// hash_password поза потоками tokio.
+pub async fn hash(pass: &str) -> R<String> {
+    let _slot = ARGON.acquire().await.map_err(internal)?;
+    let pass = pass.to_string();
+    crate::blocking(move || hash_password(&pass)).await?
+}
+
+/// verify_password поза потоками tokio.
+pub async fn verify(pass: &str, stored: &str) -> bool {
+    let Ok(_slot) = ARGON.acquire().await else { return false };
+    let (pass, stored) = (pass.to_string(), stored.to_string());
+    crate::blocking(move || verify_password(&pass, &stored)).await.unwrap_or(false)
 }
 
 pub fn valid_password(p: &str, name: &str) -> R<()> {
@@ -85,9 +106,11 @@ fn code_hash(user: i64, code: &str) -> String {
     hex(&Sha1::digest(format!("{user}:{code}").as_bytes()))
 }
 
-/// Новий 6-значний код для дії `purpose` (verify / email / reset). Старий код тієї ж дії анулюється.
-fn new_code(app: &App, user: i64, purpose: &str, email: &str) -> R<String> {
+/// Надсилає новий 6-значний код для дії `purpose` (verify / email / reset). Старий код тієї ж дії
+/// анулюється лише тоді, коли поштовий сервіс прийняв лист: якщо лист не пішов, діє попередній.
+async fn send_code(app: &App, user: i64, purpose: &str, email: &str, subject: &str, intro: &str) -> R<()> {
     let code = format!("{:06}", rand::random::<u32>() % 1_000_000);
+    mail::code(app, email, subject, intro, &code).await?;
     app.db
         .lock()
         .unwrap()
@@ -96,7 +119,7 @@ fn new_code(app: &App, user: i64, purpose: &str, email: &str) -> R<String> {
             params![user, purpose, code_hash(user, &code), email, crate::now() + CODE_TTL],
         )
         .map_err(internal)?;
-    Ok(code)
+    Ok(())
 }
 
 /// Перевіряє код; повертає пошту, до якої він був надісланий. Не більше 5 спроб на код.
@@ -161,7 +184,7 @@ pub struct RegisterReq {
     device: Option<String>,
 }
 
-fn is_conflict(e: &rusqlite::Error) -> bool {
+pub(crate) fn is_conflict(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation)
 }
 
@@ -179,7 +202,7 @@ pub async fn register(st: S, h: HeaderMap, Json(r): Json<RegisterReq>) -> R<Json
     valid_password(&r.password, &r.name)?;
     let ip = crate::client_ip(&h);
     st.limit(format!("reg:{ip}"), 5, Duration::from_secs(3600))?;
-    let pass = hash_password(&r.password)?;
+    let pass = hash(&r.password).await?;
     let uuid = uuid::Uuid::new_v4().hyphenated().to_string();
     let verified = !mail::enabled();
     let res = st.db.lock().unwrap().execute(
@@ -211,8 +234,8 @@ pub async fn register(st: S, h: HeaderMap, Json(r): Json<RegisterReq>) -> R<Json
     }
     let u = api::user_by(&st, "uuid", &uuid).ok_or_else(not_found)?;
     if !verified {
-        let code = new_code(&st, u.id, "verify", &email)?;
-        mail::code(&st, &email, "Підтвердження пошти ЛІЯ ID", &format!("Вітаємо в ЛІЇ, {}! Введіть цей код у лаунчері, щоб підтвердити пошту.", u.name), &code);
+        // Акаунт уже створено, тож помилку листа не повертаємо: код можна надіслати знову.
+        let _ = send_code(&st, u.id, "verify", &email, "Підтвердження пошти ЛІЯ ID", &format!("Вітаємо в ЛІЇ, {}! Введіть цей код у лаунчері, щоб підтвердити пошту.", u.name)).await;
     }
     Ok(Json(new_session(&st, &u, &device_name(r.device.as_deref()), &ip)?))
 }
@@ -241,14 +264,18 @@ pub async fn login(st: S, h: HeaderMap, Json(r): Json<LoginReq>) -> R<Json<Value
         .map_err(internal)?;
     let now = crate::now();
     let Some((id, pass, locked_until)) = row else {
-        verify_password(&r.password, DUMMY);
+        verify(&r.password, DUMMY).await;
         return Err(forbidden("Неправильний нік або пароль."));
     };
     if locked_until > now {
         let mins = (locked_until - now) / 60_000 + 1;
         return Err(ApiErr(StatusCode::TOO_MANY_REQUESTS, "Locked", format!("забагато невдалих спроб, вхід закрито ще на {mins} хв")));
     }
-    // Спроба рахується до перевірки пароля й атомарно в базі: паралельні запити не дадуть більше LOCK_AFTER спроб.
+    // Спроби рахуються до перевірки пароля. Окремо для кожної адреси: той, хто підбирає пароль,
+    // закриває вхід лише собі, а не власнику акаунта.
+    let try_key = format!("login:{id}:{ip}");
+    st.limit(try_key.clone(), LOCK_AFTER, Duration::from_millis(LOCK_FOR as u64))?;
+    // І на весь акаунт, атомарно в базі: паралельні запити не дадуть більше LOCK_ACCOUNT_AFTER спроб.
     let n: Option<i64> = st
         .db
         .lock()
@@ -256,9 +283,9 @@ pub async fn login(st: S, h: HeaderMap, Json(r): Json<LoginReq>) -> R<Json<Value
         .query_row("UPDATE users SET failed = failed + 1 WHERE id = ?1 AND locked_until <= ?2 RETURNING failed", params![id, now], |r| r.get(0))
         .optional()
         .map_err(internal)?;
-    let n = n.filter(|n| *n <= LOCK_AFTER).ok_or_else(|| ApiErr(StatusCode::TOO_MANY_REQUESTS, "Locked", "забагато невдалих спроб, вхід закрито на 15 хв".into()))?;
-    if !verify_password(&r.password, &pass) {
-        if n == LOCK_AFTER {
+    let n = n.filter(|n| *n <= LOCK_ACCOUNT_AFTER).ok_or_else(|| ApiErr(StatusCode::TOO_MANY_REQUESTS, "Locked", "забагато невдалих спроб, вхід закрито на 15 хв".into()))?;
+    if !verify(&r.password, &pass).await {
+        if n == LOCK_ACCOUNT_AFTER {
             let db = st.db.lock().unwrap();
             db.execute("UPDATE users SET failed = 0, locked_until = ?1 WHERE id = ?2", params![now + LOCK_FOR, id]).map_err(internal)?;
             drop(db);
@@ -273,6 +300,7 @@ pub async fn login(st: S, h: HeaderMap, Json(r): Json<LoginReq>) -> R<Json<Value
         return Err(forbidden("Неправильний нік або пароль."));
     }
     st.db.lock().unwrap().execute("UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?1", [id]).map_err(internal)?;
+    st.limits.lock().unwrap().remove(&try_key);
     let u = api::user_by_id(&st, id).ok_or_else(not_found)?;
     let device = device_name(r.device.as_deref());
     // Лист про вхід з пристрою, з якого раніше не входили.
@@ -333,12 +361,10 @@ pub async fn resend_code(st: S, h: HeaderMap) -> R<StatusCode> {
     let pending: Option<String> = st.db.lock().unwrap().query_row("SELECT email FROM codes WHERE user = ?1 AND purpose = 'email'", [u.id], |r| r.get(0)).optional().map_err(internal)?;
     match (pending, &u.email) {
         (Some(e), _) => {
-            let code = new_code(&st, u.id, "email", &e)?;
-            mail::code(&st, &e, "Нова пошта ЛІЯ ID", &format!("{}, підтвердіть нову пошту для ЛІЯ ID.", u.name), &code);
+            send_code(&st, u.id, "email", &e, "Нова пошта ЛІЯ ID", &format!("{}, підтвердіть нову пошту для ЛІЯ ID.", u.name)).await?;
         }
         (None, Some(e)) if !u.verified => {
-            let code = new_code(&st, u.id, "verify", e)?;
-            mail::code(&st, e, "Підтвердження пошти ЛІЯ ID", &format!("{}, введіть цей код у лаунчері.", u.name), &code);
+            send_code(&st, u.id, "verify", e, "Підтвердження пошти ЛІЯ ID", &format!("{}, введіть цей код у лаунчері.", u.name)).await?;
         }
         _ => return Err(bad("нема чого підтверджувати")),
     }
@@ -359,7 +385,7 @@ pub async fn change_email(st: S, h: HeaderMap, Json(r): Json<EmailReq>) -> R<Sta
     if !u.verified {
         st.limit(format!("mailnew:{}", u.id), 3, Duration::from_secs(24 * 3600))?;
     }
-    api::check_password(&st, &u.name, &r.password)?;
+    api::check_password(&st, &u.name, &r.password).await?;
     let email = r.email.trim().to_lowercase();
     if !valid_email(&email) {
         return Err(bad("перевірте адресу пошти"));
@@ -372,8 +398,7 @@ pub async fn change_email(st: S, h: HeaderMap, Json(r): Json<EmailReq>) -> R<Sta
         st.db.lock().unwrap().execute("UPDATE users SET email = ?1, email_verified = 1 WHERE id = ?2", params![email, u.id]).map_err(internal)?;
         return Ok(StatusCode::NO_CONTENT);
     }
-    let code = new_code(&st, u.id, "email", &email)?;
-    mail::code(&st, &email, "Нова пошта ЛІЯ ID", &format!("{}, підтвердіть цю пошту для ЛІЯ ID.", u.name), &code);
+    send_code(&st, u.id, "email", &email, "Нова пошта ЛІЯ ID", &format!("{}, підтвердіть цю пошту для ЛІЯ ID.", u.name)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -394,9 +419,12 @@ pub async fn forgot(st: S, h: HeaderMap, Json(r): Json<ForgotReq>) -> R<StatusCo
     let u = st.db.lock().unwrap().query_row("SELECT id FROM users WHERE (name = ?1 OR email = ?2) AND email_verified = 1", params![login, login.to_lowercase()], |r| r.get::<_, i64>(0)).optional().map_err(internal)?;
     if let Some(u) = u.and_then(|id| api::user_by_id(&st, id)) {
         if st.limit(format!("mail:{}", u.id), 5, Duration::from_secs(3600)).is_ok() {
-            if let Some(e) = &u.email {
-                let code = new_code(&st, u.id, "reset", e)?;
-                mail::code(&st, e, "Відновлення пароля ЛІЯ ID", &format!("{}, хтось попросив скинути пароль вашого ЛІЯ ID. Якщо це ви, введіть код у лаунчері.", u.name), &code);
+            if let Some(e) = u.email.clone() {
+                // У фоні: і помилка листа, і час на нього підказували б, що такий акаунт є.
+                let app = st.0.clone();
+                tokio::spawn(async move {
+                    let _ = send_code(&app, u.id, "reset", &e, "Відновлення пароля ЛІЯ ID", &format!("{}, хтось попросив скинути пароль вашого ЛІЯ ID. Якщо це ви, введіть код у лаунчері.", u.name)).await;
+                });
             }
         }
     }
@@ -418,12 +446,13 @@ pub async fn reset(st: S, h: HeaderMap, Json(r): Json<ResetReq>) -> R<StatusCode
     valid_password(&r.password, login)?;
     let id = st.db.lock().unwrap().query_row("SELECT id FROM users WHERE name = ?1 OR email = ?2", params![login, login.to_lowercase()], |r| r.get::<_, i64>(0)).optional().map_err(internal)?;
     let u = id.and_then(|id| api::user_by_id(&st, id)).ok_or_else(|| bad("код неправильний або застарів, надішліть новий"))?;
-    // Код із шести цифр: 15 спроб на добу на акаунт, скільки б адрес не мав той, хто підбирає.
-    st.limit(format!("resettry:{}", u.id), 15, Duration::from_secs(24 * 3600))?;
+    // 15 спроб на добу на акаунт з однієї адреси: чужі спроби не закривають власнику скидання.
+    // Підбір з багатьох адрес однаково впирається в 5 спроб на код і 10 листів на добу на адресу пошти.
+    st.limit(format!("resettry:{}:{}", u.id, crate::client_ip(&h)), 15, Duration::from_secs(24 * 3600))?;
     // Одна відповідь на будь-яку невдачу, щоб вона не підказувала, чи є такий акаунт.
     take_code(&st, u.id, "reset", &r.code).map_err(|_| bad("код неправильний або застарів, надішліть новий"))?;
     valid_password(&r.password, &u.name)?;
-    let pass = hash_password(&r.password)?;
+    let pass = hash(&r.password).await?;
     {
         let db = st.db.lock().unwrap();
         db.execute("UPDATE users SET pass = ?1, failed = 0, locked_until = 0 WHERE id = ?2", params![pass, u.id]).map_err(internal)?;
@@ -445,9 +474,9 @@ pub struct PasswordReq {
 pub async fn change_password(st: S, h: HeaderMap, Json(r): Json<PasswordReq>) -> R<StatusCode> {
     let u = api::auth_any(&st, &h)?;
     st.limit(format!("auth:{}", crate::client_ip(&h)), 20, Duration::from_secs(600))?;
-    api::check_password(&st, &u.name, &r.old)?;
+    api::check_password(&st, &u.name, &r.old).await?;
     valid_password(&r.new, &u.name)?;
-    let pass = hash_password(&r.new)?;
+    let pass = hash(&r.new).await?;
     {
         let db = st.db.lock().unwrap();
         db.execute("UPDATE users SET pass = ?1 WHERE id = ?2", params![pass, u.id]).map_err(internal)?;
@@ -508,7 +537,7 @@ pub struct DeleteReq {
 pub async fn delete_account(st: S, h: HeaderMap, Json(r): Json<DeleteReq>) -> R<StatusCode> {
     let u = api::auth_any(&st, &h)?;
     st.limit(format!("auth:{}", crate::client_ip(&h)), 20, Duration::from_secs(600))?;
-    api::check_password(&st, &u.name, &r.password)?;
+    api::check_password(&st, &u.name, &r.password).await?;
     let packs: Vec<String> = {
         let db = st.db.lock().unwrap();
         let mut q = db.prepare("SELECT id FROM packs WHERE owner = ?1").map_err(internal)?;

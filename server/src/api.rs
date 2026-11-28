@@ -88,10 +88,10 @@ pub fn auth(app: &App, h: &HeaderMap) -> R<User> {
     Ok(u)
 }
 
-pub fn check_password(app: &App, name: &str, pass: &str) -> R<User> {
+pub async fn check_password(app: &App, name: &str, pass: &str) -> R<User> {
     let stored: Option<String> = app.db.lock().unwrap().query_row("SELECT pass FROM users WHERE name = ?1", [name], |r| r.get(0)).optional().map_err(internal)?;
     match stored {
-        Some(s) if crate::account::verify_password(pass, &s) => user_by(app, "name", name).ok_or_else(not_found),
+        Some(s) if crate::account::verify(pass, &s).await => user_by(app, "name", name).ok_or_else(not_found),
         _ => Err(forbidden("Неправильний пароль.")),
     }
 }
@@ -111,7 +111,10 @@ enum Rel {
 }
 
 fn relation(app: &App, me: i64, other: i64) -> Rel {
-    let db = app.db.lock().unwrap();
+    relation_in(&app.db.lock().unwrap(), me, other)
+}
+
+fn relation_in(db: &rusqlite::Connection, me: i64, other: i64) -> Rel {
     let get = |a: i64, b: i64| db.query_row("SELECT accepted FROM friends WHERE a = ?1 AND b = ?2", [a, b], |r| r.get::<_, i64>(0)).optional().ok().flatten();
     // accepted: 1 це друзі, 0 запит, -1 запит відхилено (той, хто просив, про це не дізнається
     // і не може засипати повторними запитами).
@@ -177,23 +180,29 @@ pub async fn friend_add(st: S, h: HeaderMap, Path(name): Path<String>) -> R<Stat
     if other.id == me.id {
         return Err(bad("це ви"));
     }
-    match relation(&st, me.id, other.id) {
-        Rel::Friends | Rel::Outgoing => {}
-        Rel::Incoming => {
-            st.db.lock().unwrap().execute("UPDATE friends SET accepted = 1 WHERE a = ?1 AND b = ?2", [other.id, me.id]).map_err(internal)?;
-            befriended(&st, &me, &other);
-        }
-        Rel::None => {
-            // Раніше відхилений запит від цього гравця, а тепер я сам хочу дружити: просто приймаємо.
-            let revived = st.db.lock().unwrap().execute("UPDATE friends SET accepted = 1 WHERE a = ?1 AND b = ?2 AND accepted = -1", [other.id, me.id]).map_err(internal)?;
-            if revived > 0 {
-                befriended(&st, &me, &other);
-                return Ok(StatusCode::NO_CONTENT);
+    // Перевірка й зміна під одним замком: два зустрічні запити одночасно не стануть двома вихідними.
+    let (friends, requested) = {
+        let db = st.db.lock().unwrap();
+        match relation_in(&db, me.id, other.id) {
+            Rel::Friends => (false, false),
+            // Зустрічний запит (і новий, і колись відхилений мною): приймаємо. Мій власний, якщо він є, тепер зайвий.
+            _ if db.execute("UPDATE friends SET accepted = 1 WHERE a = ?1 AND b = ?2", [other.id, me.id]).map_err(internal)? > 0 => {
+                db.execute("DELETE FROM friends WHERE a = ?1 AND b = ?2", [me.id, other.id]).map_err(internal)?;
+                (true, false)
             }
-            st.limit(format!("friend:{}", me.id), 30, Duration::from_secs(3600))?;
-            st.db.lock().unwrap().execute("INSERT INTO friends (a, b, accepted, created) VALUES (?1, ?2, 0, ?3)", params![me.id, other.id, crate::now()]).map_err(internal)?;
-            notify(&st, other.id, &json!({ "type": "friends", "request": me.name }));
+            Rel::Outgoing => (false, false),
+            Rel::None | Rel::Incoming => {
+                st.limit(format!("friend:{}", me.id), 30, Duration::from_secs(3600))?;
+                db.execute("INSERT INTO friends (a, b, accepted, created) VALUES (?1, ?2, 0, ?3)", params![me.id, other.id, crate::now()]).map_err(internal)?;
+                (false, true)
+            }
         }
+    };
+    if friends {
+        befriended(&st, &me, &other);
+    }
+    if requested {
+        notify(&st, other.id, &json!({ "type": "friends", "request": me.name }));
     }
     Ok(StatusCode::NO_CONTENT)
 }

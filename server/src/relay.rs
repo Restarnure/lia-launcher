@@ -267,6 +267,9 @@ async fn pipe(a: &mut TcpStream, b: &mut TcpStream) {
     }
 }
 
+/// Лаунчер, який не читає керівне з'єднання, не має тримати його вічно: від'єднуємо.
+const HOST_WRITE: Duration = Duration::from_secs(30);
+
 fn host(app: Arc<App>, s: TcpStream, ticket: Option<&str>, token: &str) -> Option<Cont> {
     let user = match ticket {
         Some(t) => {
@@ -302,11 +305,11 @@ fn host(app: Arc<App>, s: TcpStream, ticket: Option<&str>, token: &str) -> Optio
             loop {
                 tokio::select! {
                     m = rx.recv() => match m {
-                        Some(m) => if w.write_all((m + "\n").as_bytes()).await.is_err() { break },
+                        Some(m) => if !matches!(tokio::time::timeout(HOST_WRITE, w.write_all((m + "\n").as_bytes())).await, Ok(Ok(()))) { break },
                         None => break,
                     },
                     n = r.read(&mut buf) => if !matches!(n, Ok(n) if n > 0) { break },
-                    _ = ping.tick() => if w.write_all(b"{\"ping\":1}\n").await.is_err() { break },
+                    _ = ping.tick() => if !matches!(tokio::time::timeout(HOST_WRITE, w.write_all(b"{\"ping\":1}\n")).await, Ok(Ok(()))) { break },
                 }
             }
         }

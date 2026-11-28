@@ -178,7 +178,11 @@ fn validate(app: &App, owner: i64, mut m: Manifest) -> R<Manifest> {
 fn write_manifest(app: &App, id: &str, m: &Manifest) -> R<()> {
     let path = manifest_path(app, id);
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(m).map_err(internal)?).map_err(internal)?;
+    let mut f = std::fs::File::create(&tmp).map_err(internal)?;
+    std::io::Write::write_all(&mut f, &serde_json::to_vec(m).map_err(internal)?).map_err(internal)?;
+    // Спершу на диск, потім перейменування: інакше після збою живлення лишився б порожній маніфест.
+    f.sync_all().map_err(internal)?;
+    drop(f);
     std::fs::rename(&tmp, &path).map_err(internal)
 }
 
@@ -352,17 +356,23 @@ pub async fn pack_publish(st: S, h: HeaderMap, Json(p): Json<Publish>) -> R<Json
     let mut m = validate(&st, me.id, p.manifest)?;
     m.version = 1;
     let id = hex(&rand::random::<[u8; 6]>());
-    write_manifest(&st, &id, &m)?;
     let desc = p.description.map(|d| short(&d, 500)).unwrap_or_default();
     let now = crate::now();
     {
+        // Запис у базі і список файлів разом, а маніфест лише після вдалого запису: невдача не лишає сиріт.
         let db = st.db.lock().unwrap();
-        db.execute(
+        let tx = db.unchecked_transaction().map_err(internal)?;
+        tx.execute(
             "INSERT INTO packs (id, owner, name, description, mc_version, loader, visibility, version, size, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?9)",
             params![id, me.id, m.name, desc, m.mc, m.loader, visibility(p.visibility.as_deref()), total(&m), now],
         )
         .map_err(internal)?;
-        set_files(&db, &id, &m)?;
+        set_files(&tx, &id, &m)?;
+        write_manifest(&st, &id, &m)?;
+        if let Err(e) = tx.commit() {
+            let _ = std::fs::remove_file(manifest_path(&st, &id));
+            return Err(internal(e));
+        }
     }
     event(&st, me.id, "pack_published", Some(&id), json!({ "name": m.name, "version": 1 }));
     notify_friends(&st, &me, &json!({ "type": "feed" }));
@@ -380,15 +390,18 @@ pub async fn pack_update(st: S, h: HeaderMap, Path(id): Path<String>, Json(p): J
     let mut m = validate(&st, me.id, p.manifest)?;
     {
         let db = st.db.lock().unwrap();
-        m.version = db.query_row("SELECT version FROM packs WHERE id = ?1", [&id], |r| r.get::<_, i64>(0)).map_err(internal)? + 1;
-        write_manifest(&st, &id, &m)?;
-        db.execute(
+        let tx = db.unchecked_transaction().map_err(internal)?;
+        m.version = tx.query_row("SELECT version FROM packs WHERE id = ?1", [&id], |r| r.get::<_, i64>(0)).map_err(internal)? + 1;
+        tx.execute(
             "UPDATE packs SET name = ?1, mc_version = ?2, loader = ?3, size = ?4, version = ?5, updated = ?6,
                               visibility = coalesce(?7, visibility), description = coalesce(?8, description) WHERE id = ?9",
             params![m.name, m.mc, m.loader, total(&m), m.version, crate::now(), p.visibility.as_deref().map(|v| visibility(Some(v))), p.description.map(|d| short(&d, 500)), id],
         )
         .map_err(internal)?;
-        set_files(&db, &id, &m)?;
+        set_files(&tx, &id, &m)?;
+        // Маніфест після запису в базу: якщо запис не вдався, гравці й далі бачать попередню версію.
+        write_manifest(&st, &id, &m)?;
+        tx.commit().map_err(internal)?;
     }
     event(&st, me.id, "pack_updated", Some(&id), json!({ "name": m.name, "version": m.version }));
     let subs: Vec<i64> = {
@@ -474,11 +487,12 @@ pub fn migrate(app: &App) {
         }
         let r = from_mrpack(app, owner, &old).and_then(|mut m| {
             m.version = version;
-            write_manifest(app, &id, &m).map_err(|e| e.2)?;
             let db = app.db.lock().unwrap();
-            set_files(&db, &id, &m).map_err(|e| e.2)?;
-            db.execute("UPDATE packs SET size = ?1 WHERE id = ?2", params![total(&m), id]).map_err(|e| e.to_string())?;
-            Ok(())
+            let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            set_files(&tx, &id, &m).map_err(|e| e.2)?;
+            tx.execute("UPDATE packs SET size = ?1 WHERE id = ?2", params![total(&m), id]).map_err(|e| e.to_string())?;
+            write_manifest(app, &id, &m).map_err(|e| e.2)?;
+            tx.commit().map_err(|e| e.to_string())
         });
         match r {
             Ok(()) => {

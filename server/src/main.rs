@@ -100,6 +100,18 @@ pub fn internal(e: impl std::fmt::Display) -> ApiErr {
     ApiErr(StatusCode::INTERNAL_SERVER_ERROR, "InternalError", "внутрішня помилка сервера".into())
 }
 
+/// Важка робота (Argon2, підпис RSA) у окремому потоці, щоб не гальмувати інші запити.
+pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> R<T> {
+    tokio::task::spawn_blocking(f).await.map_err(internal)
+}
+
+/// Перевірка живості разом з базою: зламаний м'ютекс бази теж має валити перевірку.
+async fn health(st: S) -> R<&'static str> {
+    let db = st.db.lock().map_err(|_| internal("м'ютекс бази зламано"))?;
+    db.query_row("SELECT 1", [], |_| Ok(())).map_err(internal)?;
+    Ok("ok")
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
 }
@@ -225,7 +237,7 @@ async fn main() {
         .route("/api/feed", get(api::feed))
         .route("/api/relay/ticket", post(api::relay_ticket))
         .route("/api/ws", get(api::ws))
-        .route("/health", get(|| async { "ok" }))
+        .route("/health", get(health))
         .layer(axum::middleware::from_fn_with_state(app.clone(), gate))
         .with_state(app);
 

@@ -1,6 +1,7 @@
 //! Листи ЛІЯ ID через Resend (https://resend.com). Без ключа RESEND_API_KEY пошта вимкнена:
 //! акаунти не потребують підтвердження, а відновлення пароля недоступне.
-use crate::App;
+use crate::{ApiErr, App, R};
+use axum::http::StatusCode;
 use serde_json::json;
 
 pub fn enabled() -> bool {
@@ -20,38 +21,62 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// Надсилає лист у фоні: відповідь API не чекає на поштовий сервіс.
-pub fn send(app: &App, to: &str, subject: &str, lines: &[String]) {
+/// Готує лист. None: надсилати не треба (лише лог або пошта вимкнена). Err: ліміт листів.
+fn prepare(app: &App, to: &str, subject: &str, lines: &[String]) -> Result<Option<(String, serde_json::Value)>, ()> {
     if log_only() {
         eprintln!("MAIL to={to} subject={subject} | {}", lines.join(" | "));
-        return;
+        return Ok(None);
     }
-    let Ok(key) = std::env::var("RESEND_API_KEY") else { return };
+    let Ok(key) = std::env::var("RESEND_API_KEY") else { return Ok(None) };
     // Стеля на адресу й на всіх разом: інакше листами можна засипати чужу скриньку або вичерпати квоту
     // поштового сервісу, і тоді ніхто не зареєструється й не відновить пароль.
     let day = std::time::Duration::from_secs(24 * 3600);
     let daily: u32 = std::env::var("LIA_MAIL_DAILY").ok().and_then(|v| v.parse().ok()).unwrap_or(90);
     if app.limit(format!("mailto:{to}"), 10, day).is_err() || app.limit("mailday".into(), daily, day).is_err() {
         eprintln!("пошта: ліміт листів, {subject} не надіслано");
-        return;
+        return Err(());
     }
-    let text = lines.join("\n\n");
+    let text = lines.join("
+
+");
     let html = format!(
         "<div style=\"font-family:Segoe UI,Arial,sans-serif;font-size:15px;line-height:1.5;color:#1b1f2a\">{}<p style=\"color:#8a93a5;font-size:12px\">Цей лист надіслала ЛІЯ, лаунчер Minecraft. Якщо це були не ви, змініть пароль у лаунчері.</p></div>",
         lines.iter().map(|l| format!("<p>{}</p>", esc(l))).collect::<String>()
     );
-    let body = json!({ "from": from(), "to": [to], "subject": subject, "text": text, "html": html });
-    let http = app.http.clone();
-    tokio::spawn(async move {
-        match http.post("https://api.resend.com/emails").bearer_auth(key).json(&body).send().await {
-            Ok(r) if r.status().is_success() => {}
-            Ok(r) => eprintln!("пошта: HTTP {} {}", r.status(), r.text().await.unwrap_or_default()),
-            Err(e) => eprintln!("пошта: {e}"),
-        }
-    });
+    Ok(Some((key, json!({ "from": from(), "to": [to], "subject": subject, "text": text, "html": html }))))
 }
 
-/// Лист з кодом підтвердження.
-pub fn code(app: &App, to: &str, subject: &str, intro: &str, code: &str) {
-    send(app, to, subject, &[intro.to_string(), format!("Код: {code}"), "Код дійсний 15 хвилин. Нікому його не передавайте.".into()]);
+async fn deliver(http: reqwest::Client, key: String, body: serde_json::Value) -> bool {
+    match http.post("https://api.resend.com/emails").bearer_auth(key).json(&body).send().await {
+        Ok(r) if r.status().is_success() => true,
+        Ok(r) => {
+            eprintln!("пошта: HTTP {} {}", r.status(), r.text().await.unwrap_or_default());
+            false
+        }
+        Err(e) => {
+            eprintln!("пошта: {e}");
+            false
+        }
+    }
+}
+
+/// Надсилає лист у фоні: відповідь API не чекає на поштовий сервіс.
+pub fn send(app: &App, to: &str, subject: &str, lines: &[String]) {
+    if let Ok(Some((key, body))) = prepare(app, to, subject, lines) {
+        tokio::spawn(deliver(app.http.clone(), key, body));
+    }
+}
+
+/// Лист з кодом підтвердження. Чекає, доки поштовий сервіс прийме лист: інакше людина чекала б код, якого не буде.
+pub async fn code(app: &App, to: &str, subject: &str, intro: &str, code: &str) -> R<()> {
+    let lines = [intro.to_string(), format!("Код: {code}"), "Код дійсний 15 хвилин. Нікому його не передавайте.".into()];
+    let sent = match prepare(app, to, subject, &lines) {
+        Ok(Some((key, body))) => deliver(app.http.clone(), key, body).await,
+        Ok(None) => true,
+        Err(()) => false,
+    };
+    if !sent {
+        return Err(ApiErr(StatusCode::SERVICE_UNAVAILABLE, "MailFailed", "не вдалося надіслати лист, спробуйте пізніше".into()));
+    }
+    Ok(())
 }

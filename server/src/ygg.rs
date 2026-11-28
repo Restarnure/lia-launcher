@@ -189,7 +189,8 @@ pub async fn game_session(st: S, h: HeaderMap, Json(r): Json<SessionReq>) -> R<J
                         .lock()
                         .unwrap()
                         .execute("INSERT INTO profiles (user, name, uuid, kind, created) VALUES (?1, ?2, ?3, 'offline', ?4)", params![user.id, r.name, uuid, crate::now()])
-                        .map_err(internal)?;
+                        // Інший гравець міг зайняти цей нік щойно, між перевіркою і записом.
+                        .map_err(|e| if crate::account::is_conflict(&e) { ApiErr(StatusCode::CONFLICT, "NickTaken", "цей нік уже використовує інший гравець ЛІЇ".into()) } else { internal(e) })?;
                     profile_by(&st, "uuid", &uuid).ok_or_else(crate::not_found)?
                 }
             }
@@ -309,7 +310,8 @@ pub async fn has_joined(st: S, h: HeaderMap, Query(q): Query<HashMap<String, Str
     if let Some((uuid, n, at)) = hit {
         if n.eq_ignore_ascii_case(name) && at.elapsed().as_secs() < 30 {
             if let Some(p) = profile_by(&st, "uuid", &uuid) {
-                return Json(profile_json(&st, &p, true)).into_response();
+                let app = st.0.clone();
+                return crate::blocking(move || Json(profile_json(&app, &p, true))).await.into_response();
             }
         }
         return StatusCode::NO_CONTENT.into_response();
@@ -323,7 +325,10 @@ pub async fn has_joined(st: S, h: HeaderMap, Query(q): Query<HashMap<String, Str
         url += &format!("&ip={}", urlenc(ip));
     }
     match mojang_get(&st, &url).await {
-        Some(v) => Json(resign_mojang(&st, v, true)).into_response(),
+        Some(v) => {
+            let app = st.0.clone();
+            crate::blocking(move || Json(resign_mojang(&app, v, true))).await.into_response()
+        }
         None => StatusCode::NO_CONTENT.into_response(),
     }
 }
@@ -342,14 +347,18 @@ pub async fn profile(st: S, h: HeaderMap, Path(id): Path<String>, Query(q): Quer
         if signed && st.limit(format!("sig:{}", crate::client_ip(&h)), 120, std::time::Duration::from_secs(60)).is_err() {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         }
-        return Json(profile_json(&st, &p, signed)).into_response();
+        let app = st.0.clone();
+        return crate::blocking(move || Json(profile_json(&app, &p, signed))).await.into_response();
     }
     // Скін ліцензійного гравця без ЛІЇ — з Mojang.
     if st.limit(format!("mojang:{}", crate::client_ip(&h)), 120, std::time::Duration::from_secs(60)).is_err() {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     match mojang_get(&st, &format!("{MOJANG_SESSION}/profile/{}", undashed(&uuid))).await {
-        Some(v) => Json(resign_mojang(&st, v, signed)).into_response(),
+        Some(v) => {
+            let app = st.0.clone();
+            crate::blocking(move || Json(resign_mojang(&app, v, signed))).await.into_response()
+        }
         None => StatusCode::NO_CONTENT.into_response(),
     }
 }
