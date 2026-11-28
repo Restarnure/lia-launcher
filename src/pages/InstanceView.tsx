@@ -349,20 +349,23 @@ function ContentTab({ inst, kind }: { inst: Instance; kind: ContentKind }) {
                 <div className="grow" style={{ minWidth: 0 }}>
                   <div className="row" style={{ gap: 8 }}>
                     <b className="ellipsis">{item.name}</b>
+                    {!item.enabled && <span className="badge">{t("inst.disabled")}</span>}
+                  </div>
+                  <div className="list-sub faint">
                     {item.projectId ? (
                       <button className="ver-btn" title={t("inst.change_version")} onClick={() => setPicking(item)}>
                         <span className="ellipsis">{item.version || t("inst.change_version")}</span>
-                        <ChevronDown size={13} />
+                        <ChevronDown size={12} />
                       </button>
                     ) : (
-                      item.version && <span className="faint ellipsis" style={{ fontSize: 12.5, maxWidth: 220 }}>{item.version}</span>
+                      item.version && <span className="ellipsis" style={{ flex: "none", maxWidth: 220 }}>{item.version}</span>
                     )}
-                    {!item.enabled && <span className="badge">{t("inst.disabled")}</span>}
+                    {(item.projectId || item.version) && <span aria-hidden>·</span>}
+                    <span className="ellipsis">
+                      {item.file}
+                      {item.size > 0 ? ` · ${bytes(item.size)}` : ""}
+                    </span>
                   </div>
-                  <small className="faint ellipsis" style={{ display: "block" }}>
-                    {item.file}
-                    {item.size > 0 ? ` · ${bytes(item.size)}` : ""}
-                  </small>
                 </div>
                 {up && (
                   <button className="btn sm blue" disabled={busy} onClick={() => doUpdate([up])} title={up.versionNumber}>

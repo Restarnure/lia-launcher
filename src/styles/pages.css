@@ -1991,26 +1991,34 @@
   transform: none;
 }
 
-/* Версія мода з Modrinth: кнопка, щоб було видно, що її можна змінити. */
+/* Другий рядок мода: версія (з Modrinth її можна змінити) · файл · розмір. */
+.list-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
 .ver-btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 3px;
   max-width: 220px;
-  min-width: 0;
-  height: 22px;
-  padding: 0 6px 0 8px;
-  border: 1px solid var(--control-border);
-  border-radius: 6px;
-  background: transparent;
+  height: 20px;
+  padding: 0 5px 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
   color: var(--text-2);
   font: inherit;
-  font-size: 12px;
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
 }
 
 .ver-btn:hover {
-  border-color: var(--action-blue);
+  background: rgba(255, 255, 255, 0.13);
   color: var(--text);
 }
 
