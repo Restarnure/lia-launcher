@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { LogIn } from "lucide-react";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -8,6 +8,7 @@ import { Modal } from "./ui";
 export function AddAccount({ onClose }: { onClose: () => void }) {
   const msAvailable = useStore((s) => s.accounts.msAvailable);
   const [nick, setNick] = useState("");
+  const nickId = useId();
   const [busy, setBusy] = useState<"ms" | "offline" | null>(null);
   const valid = /^[A-Za-z0-9_]{3,16}$/.test(nick);
   const offline = async () => {
@@ -81,15 +82,19 @@ export function AddAccount({ onClose }: { onClose: () => void }) {
           <b>{t("acc.offline")}</b>
           <p className="hint">{t("acc.offline_desc")}</p>
         </div>
+        <label className="label" htmlFor={nickId} style={{ marginBottom: -5 }}>
+          {t("acc.nick_label")}
+        </label>
         <div className="row">
           <input
+            id={nickId}
             className="input"
             placeholder="Steve"
             value={nick}
             maxLength={16}
             autoFocus
             onChange={(e) => setNick(e.target.value.replace(/[^A-Za-z0-9_]/g, ""))}
-            onKeyDown={(e) => e.key === "Enter" && valid && offline()}
+            onKeyDown={(e) => e.key === "Enter" && valid && busy === null && offline()}
           />
           <button className="btn primary" disabled={!valid || busy !== null} onClick={offline}>
             {t("acc.add")}

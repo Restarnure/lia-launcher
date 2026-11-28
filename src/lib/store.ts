@@ -39,6 +39,8 @@ export interface Toast {
 
 interface State {
   ready: boolean;
+  /** Чому не вдався старт (тоді замість заставки показуємо помилку і кнопку повтору). */
+  initError: string | null;
   info: AppInfo | null;
   settings: Settings | null;
   instances: Instance[];
@@ -62,6 +64,7 @@ interface State {
 
 let state: State = {
   ready: false,
+  initError: null,
   info: null,
   settings: null,
   instances: [],
@@ -186,7 +189,16 @@ export async function refreshAccounts() {
 
 const applyScale = (scale: number) => getCurrentWebview().setZoom(scale).catch(fail);
 
-export async function saveSettings(patch: Partial<Settings>) {
+// Ядро перезаписує файл налаштувань цілком, тож збереження йдуть по черзі, і кожне будується на найсвіжішому стані.
+let saving: Promise<unknown> = Promise.resolve();
+
+export function saveSettings(patch: Partial<Settings>): Promise<Settings | undefined> {
+  const run = saving.then(() => saveSettingsNow(patch));
+  saving = run;
+  return run;
+}
+
+async function saveSettingsNow(patch: Partial<Settings>) {
   const cur = state.settings;
   if (!cur) return;
   try {
@@ -226,7 +238,15 @@ export function useInstanceTask(id: string | undefined): TaskEvent | undefined {
 
 const LOG_KEEP = 8000;
 
+let listening: Promise<unknown> | null = null;
+
 export async function init() {
+  // Слухачі вішаємо до запиту запущених ігор, щоб не пропустити подію між ними. Лише раз, бо init можна повторити.
+  listening ??= listenAll().catch((e) => {
+    listening = null;
+    throw e;
+  });
+  await listening;
   const [settings, info] = await Promise.all([api.settingsGet(), api.appInfo()]);
   setLang(settings.language);
   applyScale(settings.uiScale);
@@ -237,7 +257,9 @@ export async function init() {
     ready: true,
     running: Object.fromEntries(running.map((r) => [r.instanceId, { pid: r.pid, started: r.started }])),
   });
+}
 
+async function listenAll() {
   await listen<TaskEvent>("task", ({ payload }) => {
     setState((s) => ({ tasks: { ...s.tasks, [payload.id]: payload } }));
     if (payload.state !== "running") {

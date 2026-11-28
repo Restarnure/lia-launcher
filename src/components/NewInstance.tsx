@@ -96,7 +96,7 @@ export function VersionPicker(props: {
         <label>{t("new.loader")}</label>
         <div className="loader-grid">
           {LOADERS.map((l) => (
-            <button key={l} className={`loader-card ${l} ${l === loader ? "on" : ""}`} onClick={() => onChange({ mc, loader: l, loaderVersion: null })}>
+            <button key={l} className={`loader-card ${l} ${l === loader ? "on" : ""}`} onClick={() => l !== loader && onChange({ mc, loader: l, loaderVersion: null })}>
               <b>{loaderName(l)}</b>
               <small>{t(`new.loader_desc.${l}` as Key)}</small>
             </button>

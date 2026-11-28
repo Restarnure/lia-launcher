@@ -1,8 +1,12 @@
 import { lazy, Suspense } from "react";
-import { setState, useStore } from "./lib/store";
+import { errorOf } from "./lib/api";
+import { errText, t } from "./lib/i18n";
+import { init, setState, useStore } from "./lib/store";
+import { scheduleUpdateChecks } from "./lib/updater";
+import { initLia } from "./lib/lia";
 import { CrashDialog, DropHandler, Sidebar, TitleBar, Toasts } from "./components/Shell";
 import { NewInstanceModal } from "./components/NewInstance";
-import { ConfirmHost } from "./components/ui";
+import { ConfirmHost, Empty } from "./components/ui";
 import { Home } from "./pages/Home";
 import { Instances } from "./pages/Instances";
 import { InstanceView } from "./pages/InstanceView";
@@ -11,6 +15,23 @@ import { AddAccount } from "./components/AddAccount";
 import { Settings } from "./pages/Settings";
 import { Friends } from "./pages/Friends";
 import { ForcedUpdate, UpdateModal } from "./components/Update";
+
+let started = false;
+
+/** Старт застосунку. Якщо не вдався, App покаже помилку з кнопкою повтору. */
+export async function boot() {
+  setState({ initError: null });
+  try {
+    await init();
+  } catch (e) {
+    setState({ initError: errText(errorOf(e)) });
+    return;
+  }
+  if (started) return;
+  started = true;
+  initLia().catch(() => {});
+  scheduleUpdateChecks();
+}
 
 // 3D-перегляд скінів (three.js) — найважча частина; вантажиться лише на сторінці акаунтів.
 const Accounts = lazy(() => import("./pages/Accounts").then((m) => ({ default: m.Accounts })));
@@ -55,6 +76,7 @@ function Page() {
 
 export function App() {
   const ready = useStore((s) => s.ready);
+  const initError = useStore((s) => s.initError);
   const lang = useStore((s) => s.settings?.language);
   const newInstance = useStore((s) => s.newInstanceOpen);
   const addAccount = useStore((s) => s.addAccountOpen);
@@ -65,7 +87,17 @@ export function App() {
       <TitleBar />
       <Sidebar />
       <main className="main" inert={mustUpdate}>
-        {ready ? <Page /> : <Splash />}
+        {ready ? (
+          <Page />
+        ) : initError ? (
+          <Empty title={t("app.init_failed")} text={initError}>
+            <button className="btn primary" onClick={() => boot()}>
+              {t("upd.retry")}
+            </button>
+          </Empty>
+        ) : (
+          <Splash />
+        )}
       </main>
       {newInstance && <NewInstanceModal />}
       {addAccount && <AddAccount onClose={() => setState({ addAccountOpen: false })} />}
@@ -81,8 +113,9 @@ export function App() {
 
 function Splash() {
   return (
-    <div className="splash">
-      <div className="spinner" style={{ width: 28, height: 28 }} />
+    <div className="splash" role="status">
+      <div className="spinner" style={{ width: 28, height: 28 }} aria-hidden="true" />
+      <span className="faint">{t("common.loading")}</span>
     </div>
   );
 }

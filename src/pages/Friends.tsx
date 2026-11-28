@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { Check, Download, Gamepad2, RefreshCw, Rss, Search, UserMinus, UserPlus, Users, X } from "lucide-react";
+import { Check, Download, Gamepad2, RefreshCw, Rss, Search, UserMinus, UserPlus, X } from "lucide-react";
 import { api, type Instance, type LiaEvent, type LiaPack, type LiaUser } from "../lib/api";
 import { ago } from "../lib/format";
 import { t } from "../lib/i18n";
 import { installPack, loadFriends, useLia } from "../lib/lia";
 import { fail, getState, refreshInstances, setState, toast, useStore } from "../lib/store";
-import { confirmDialog, Empty, LoaderBadge } from "../components/ui";
+import { confirmDialog, LoaderBadge } from "../components/ui";
 import { LiaIdCard } from "../components/LiaId";
 
 /** Голова зі скіна ЛІЯ ID (8×8 обличчя + шар). */
@@ -133,8 +133,20 @@ function AddFriend() {
   const [found, setFound] = useState<LiaUser[]>([]);
   useEffect(() => {
     if (!/^[A-Za-z0-9_]{1,16}$/.test(q)) return setFound([]);
-    const h = setTimeout(() => api.lia<LiaUser[]>("GET", `/api/users?q=${q}`).then(setFound).catch(() => setFound([])), 250);
-    return () => clearTimeout(h);
+    // Відповідь на старий запит не має перезаписати результат свіжішого.
+    let live = true;
+    const h = setTimeout(
+      () =>
+        api
+          .lia<LiaUser[]>("GET", `/api/users?q=${q}`)
+          .then((r) => live && setFound(r))
+          .catch(() => live && setFound([])),
+      250,
+    );
+    return () => {
+      live = false;
+      clearTimeout(h);
+    };
   }, [q]);
   const friends = useLia((s) => s.friends);
   const known = new Set([...(friends?.friends ?? []), ...(friends?.outgoing ?? [])].map((f) => f.name));
@@ -273,12 +285,7 @@ export function Friends() {
         <div className="page-head">
           <h1>{t("nav.friends")}</h1>
         </div>
-        <div className="card">
-          <Empty icon={<Users size={40} className="faint" />} title={t("lia.need_title")} text={t("lia.need_text")} />
-        </div>
-        <div style={{ marginTop: 14 }}>
-          <LiaIdCard />
-        </div>
+        <LiaIdCard need />
       </div>
     );
   }

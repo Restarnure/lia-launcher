@@ -3,7 +3,7 @@ import { api, type Instance } from "../lib/api";
 import { ago, duration } from "../lib/format";
 import { t } from "../lib/i18n";
 import { fail, getState, navigate, refreshInstances, toast, useStore } from "../lib/store";
-import { confirmDialog, InstanceIcon, LoaderBadge, Menu, PlayButton } from "./ui";
+import { confirmDialog, InstanceIcon, LoaderBadge, Menu, PlayButton, pressable } from "./ui";
 
 export async function deleteInstance(inst: Instance) {
   const ok = await confirmDialog({ title: t("instances.delete_title", { name: inst.name }), text: t("instances.delete_text"), danger: true });
@@ -53,7 +53,7 @@ export function instanceMenu(inst: Instance) {
 export function InstanceCard({ inst }: { inst: Instance }) {
   const running = useStore((s) => !!s.running[inst.id]);
   return (
-    <div className={`icard ${running ? "live" : ""}`} onClick={() => navigate({ page: "instance", id: inst.id })}>
+    <div className={`icard ${running ? "live" : ""}`} aria-label={inst.name} {...pressable(() => navigate({ page: "instance", id: inst.id }))}>
       <div className="icard-art">
         <InstanceIcon inst={inst} size={76} />
         {running && (

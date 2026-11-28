@@ -26,6 +26,19 @@ function passes(l: LogLine, level: Level) {
   return v === "WARN" || v === "ERROR" || v === "FATAL";
 }
 
+const same = (a: LogLine, b: LogLine) => a.t === b.t && a.text === b.text;
+
+/** Знімок логу з ядра плюс рядки, що встигли прийти подіями, поки він вантажився (без повторів). */
+function withStreamed(snap: LogLine[], cur: LogLine[]): LogLine[] {
+  if (cur.length === 0) return snap;
+  const last = snap[snap.length - 1];
+  const i = cur.findLastIndex((x) => same(x, last));
+  if (i >= 0) return [...snap, ...cur.slice(i + 1)];
+  // Знімок уже містить усі рядки з подій.
+  if (snap.some((x) => same(x, cur[cur.length - 1]))) return snap;
+  return [...snap, ...cur];
+}
+
 export function Console({ inst }: { inst: Instance }) {
   const lines = useStore((s) => s.logs[inst.id] ?? EMPTY);
   const running = useStore((s) => !!s.running[inst.id]);
@@ -41,7 +54,7 @@ export function Console({ inst }: { inst: Instance }) {
     if (lines.length > 0) return;
     api
       .gameLog(inst.id)
-      .then((l) => l.length && setState((s) => ({ logs: { ...s.logs, [inst.id]: l } })))
+      .then((l) => l.length && setState((s) => ({ logs: { ...s.logs, [inst.id]: withStreamed(l, s.logs[inst.id] ?? []) } })))
       .catch(() => {});
   }, [inst.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -121,7 +134,19 @@ export function Console({ inst }: { inst: Instance }) {
         )}
       </div>
       <div className="console-view selectable" ref={view} onScroll={onScroll}>
-        {rows.length === 0 ? (
+        {rows.length === 0 && lines.length > 0 ? (
+          <Empty title={t("console.no_match")}>
+            <button
+              className="btn"
+              onClick={() => {
+                setLevel("all");
+                setQ("");
+              }}
+            >
+              {t("common.reset_filters")}
+            </button>
+          </Empty>
+        ) : rows.length === 0 ? (
           <Empty title={t("console.empty")} />
         ) : (
           <div style={{ height: rows.length * ROW, position: "relative" }}>

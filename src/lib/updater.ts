@@ -17,7 +17,8 @@ let announced = "";
 
 /** Перевірка оновлення. Автоматична — мовчки при помилці, ручна — з повідомленням. */
 export async function checkForUpdate(manual = false) {
-  const cur = getState().update.status;
+  const prev = getState().update;
+  const cur = prev.status;
   if (cur === "checking" || cur === "downloading" || cur === "installing") return;
   setState({ update: { status: "checking" } });
   try {
@@ -33,7 +34,8 @@ export async function checkForUpdate(manual = false) {
       if (manual) toast("success", t("upd.none"));
     }
   } catch (e) {
-    setState({ update: manual ? { status: "error", message: String(e) } : { status: "idle" } });
+    // Фонова перевірка не стирає вже знайдене оновлення.
+    setState({ update: manual ? { status: "error", message: String(e) } : prev.status === "available" ? prev : { status: "idle" } });
     const msg = String(e);
     if (manual) toast("error", t("upd.error"), /valid release JSON|404|Not Found/i.test(msg) ? t("upd.unreachable") : msg);
   }

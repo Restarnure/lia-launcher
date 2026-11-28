@@ -59,9 +59,16 @@ export function InstanceSettings({ inst }: { inst: Instance }) {
   const [javaPath, setJavaPath] = useState(inst.javaPath ?? "");
   const [jvm, setJvm] = useState(inst.jvmArgs ?? "");
   const [repairing, setRepairing] = useState(false);
+  const [applying, setApplying] = useState(false);
 
   useEffect(() => setName(inst.name), [inst.name]);
+  // Версію могли змінити деінде (сторінка збірки, ядро): показуємо актуальну.
+  useEffect(
+    () => setSel({ mc: inst.mcVersion, loader: inst.loader, loaderVersion: inst.loaderVersion ?? null }),
+    [inst.mcVersion, inst.loader, inst.loaderVersion],
+  );
 
+  const noLoaderVersion = sel.loader !== "vanilla" && !sel.loaderVersion;
   const changed = sel.mc !== inst.mcVersion || sel.loader !== inst.loader || (sel.loader !== "vanilla" && sel.loaderVersion !== (inst.loaderVersion ?? null));
   const total = info?.totalMemoryMb ?? 8192;
   const maxMem = Math.max(2048, Math.floor((total - 1024) / 512) * 512);
@@ -108,16 +115,24 @@ export function InstanceSettings({ inst }: { inst: Instance }) {
         <h3>{t("iset.version")}</h3>
         <VersionPicker mc={sel.mc} loader={sel.loader} loaderVersion={sel.loaderVersion} onChange={setSel} />
         <p className="hint">{t("iset.version_hint")}</p>
-        <button
-          className="btn primary"
-          style={{ alignSelf: "flex-start" }}
-          disabled={!changed || !sel.mc || running || (sel.loader !== "vanilla" && !sel.loaderVersion)}
-          onClick={async () => {
-            if (await patch(inst.id, { mcVersion: sel.mc, loader: sel.loader, loaderVersion: sel.loader === "vanilla" ? null : sel.loaderVersion })) toast("success", t("iset.saved"));
-          }}
-        >
-          {t("iset.apply")}
-        </button>
+        <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+          <button
+            className="btn primary"
+            disabled={!changed || !sel.mc || running || noLoaderVersion || applying}
+            onClick={async () => {
+              setApplying(true);
+              try {
+                if (await patch(inst.id, { mcVersion: sel.mc, loader: sel.loader, loaderVersion: sel.loader === "vanilla" ? null : sel.loaderVersion })) toast("success", t("iset.saved"));
+              } finally {
+                setApplying(false);
+              }
+            }}
+          >
+            {applying && <div className="spinner" style={{ width: 14, height: 14 }} />}
+            {applying ? t("iset.applying") : t("iset.apply")}
+          </button>
+          {changed && !applying && (running || noLoaderVersion) && <span className="hint">{running ? t("iset.close_game_first") : t("iset.pick_loader_version")}</span>}
+        </div>
       </section>
 
       <section className="card pad set-card">

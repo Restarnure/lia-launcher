@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { KeyRound, LogOut, Mail, MonitorSmartphone, ShieldCheck, Trash2, Users } from "lucide-react";
 import { api, type Instance, type LiaDevice } from "../lib/api";
 import { ago } from "../lib/format";
@@ -30,6 +30,16 @@ function useBusy() {
 
 const Spin = () => <div className="spinner" style={{ width: 14, height: 14 }} />;
 
+/** Підпис над полем лишається видимим і після введення, на відміну від placeholder. */
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span className="label">{label}</span>
+      {children}
+    </label>
+  );
+}
+
 function Head({ title, text }: { title: string; text?: string }) {
   return (
     <div className="row" style={{ alignItems: "flex-start", gap: 12 }}>
@@ -45,7 +55,7 @@ function Head({ title, text }: { title: string; text?: string }) {
 }
 
 /** Вхід, реєстрація, відновлення пароля. */
-function SignIn() {
+function SignIn({ need }: { need?: boolean }) {
   const [mode, setMode] = useState<"login" | "register" | "forgot">("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -94,30 +104,36 @@ function SignIn() {
 
   return (
     <div className="card pad lia-id column">
-      <Head title={t("acc.lia")} text={t("acc.lia_desc")} />
+      <Head title={need ? t("lia.need_title") : t("acc.lia")} text={need ? t("lia.need_text") : t("acc.lia_desc")} />
       <div className="lia-form" onKeyDown={(e) => e.key === "Enter" && valid && !busy && go()}>
-        <input
-          className="input"
-          placeholder={mode === "register" ? t("acc.lia_nick") : t("lia.login_field")}
-          value={name}
-          maxLength={mode === "register" ? 16 : 254}
-          onChange={(e) => setName(mode === "register" ? e.target.value.replace(/[^A-Za-z0-9_]/g, "") : e.target.value)}
-          disabled={mode === "forgot" && sent}
-        />
-        {mode === "register" && <input className="input" type="email" placeholder={t("lia.email")} value={email} maxLength={254} onChange={(e) => setEmail(e.target.value)} />}
-        {mode === "forgot" && sent && <input className="input mono" inputMode="numeric" placeholder={t("lia.code")} value={code} maxLength={6} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />}
-        {(mode !== "forgot" || sent) && (
+        <Field label={mode === "register" ? t("acc.lia_nick") : t("lia.login_field")}>
           <input
             className="input"
-            type="password"
-            placeholder={mode === "login" ? t("acc.lia_pass") : t("acc.lia_pass_new")}
-            value={pass}
-            maxLength={128}
-            onChange={(e) => setPass(e.target.value)}
+            value={name}
+            maxLength={mode === "register" ? 16 : 254}
+            onChange={(e) => setName(mode === "register" ? e.target.value.replace(/[^A-Za-z0-9_]/g, "") : e.target.value)}
+            disabled={mode === "forgot" && sent}
           />
+        </Field>
+        {mode === "register" && (
+          <Field label={t("lia.email")}>
+            <input className="input" type="email" value={email} maxLength={254} onChange={(e) => setEmail(e.target.value)} />
+          </Field>
+        )}
+        {mode === "forgot" && sent && (
+          <Field label={t("lia.code")}>
+            <input className="input mono" inputMode="numeric" value={code} maxLength={6} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
+          </Field>
+        )}
+        {(mode !== "forgot" || sent) && (
+          <Field label={mode === "login" ? t("acc.lia_pass") : t("acc.lia_pass_new")}>
+            <input className="input" type="password" value={pass} maxLength={128} onChange={(e) => setPass(e.target.value)} />
+          </Field>
         )}
         {(mode === "register" || (mode === "forgot" && sent)) && (
-          <input className="input" type="password" placeholder={t("lia.pass_repeat")} value={pass2} maxLength={128} onChange={(e) => setPass2(e.target.value)} />
+          <Field label={t("lia.pass_repeat")}>
+            <input className="input" type="password" value={pass2} maxLength={128} onChange={(e) => setPass2(e.target.value)} />
+          </Field>
         )}
         {(mode === "register" || (mode === "forgot" && sent)) && pass2.length > 0 && pass !== pass2 && <p className="error-text">{t("lia.pass_mismatch")}</p>}
         {mode === "register" && <p className="hint">{t("lia.pass_rules")}</p>}
@@ -206,13 +222,13 @@ function Verify() {
 }
 
 /** ЛІЯ ID — акаунт лаунчера: вхід, підтвердження пошти або хто увійшов. Окремо від ігрових акаунтів. */
-export function LiaIdCard() {
+export function LiaIdCard({ need }: { need?: boolean }) {
   const session = useLia((s) => s.session);
   const me = useLia((s) => s.me);
   const online = useLia((s) => s.online);
   const [security, setSecurity] = useState(false);
 
-  if (!session) return <SignIn />;
+  if (!session) return <SignIn need={need} />;
   if (me && !me.emailVerified) return <Verify />;
   return (
     <div className="card pad lia-id">

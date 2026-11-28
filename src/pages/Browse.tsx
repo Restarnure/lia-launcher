@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { Check, Download, ExternalLink, Heart, Package, Search, WifiOff } from "lucide-react";
-import { api, type ContentKind, type Instance, type Json, type ProjectType, type SearchHit } from "../lib/api";
+import { api, errorOf, type ContentKind, type Instance, type Json, type ProjectType, type SearchHit } from "../lib/api";
 import { ago, compact, date } from "../lib/format";
-import { getLang, t, type Key } from "../lib/i18n";
+import { errText, getLang, t, type Key } from "../lib/i18n";
 import { fail, getState, navigate, setState, toast, useStore } from "../lib/store";
-import { Empty, InstanceIcon, LoaderBadge, Modal, Seg, Select } from "../components/ui";
+import { Empty, InstanceIcon, LoaderBadge, Modal, pressable, Seg, Select } from "../components/ui";
 
 const TYPES: ProjectType[] = ["mod", "modpack", "resourcepack", "shader"];
 
@@ -89,6 +89,7 @@ export function Browse({ type: initialType, instanceId }: { type?: ProjectType; 
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [total, setTotal] = useState(0);
   const [offline, setOffline] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [open, setOpen] = useState<SearchHit | null>(null);
   const [installed, setInstalled] = useState<Set<string>>(new Set());
@@ -132,14 +133,17 @@ export function Browse({ type: initialType, instanceId }: { type?: ProjectType; 
         setHits([]);
         setOffline(true);
       });
-  }, [params]);
+  }, [params, retryKey]);
 
+  const installedReq = useRef(0);
   const refreshInstalled = useCallback(() => {
+    // Відповідь для попередньої збірки чи типу не має перезаписати свіжішу.
+    const id = ++installedReq.current;
     if (!useTarget) return setInstalled(new Set());
     api
       .content(inst!.id, KIND[type])
-      .then((items) => setInstalled(new Set(items.map((i) => i.projectId).filter(Boolean) as string[])))
-      .catch(() => setInstalled(new Set()));
+      .then((items) => id === installedReq.current && setInstalled(new Set(items.map((i) => i.projectId).filter(Boolean) as string[])))
+      .catch(() => id === installedReq.current && setInstalled(new Set()));
   }, [useTarget, inst, type]);
 
   // Що встановлюється в обрану збірку (чи як модпак) — навіть якщо почали до переходу на іншу сторінку.
@@ -233,7 +237,7 @@ export function Browse({ type: initialType, instanceId }: { type?: ProjectType; 
 
       <div className="chips">
         {CATEGORIES[type].map((c) => (
-          <button key={c} className={`chip ${cats.includes(c) ? "on" : ""}`} onClick={() => setCats((cur) => (cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c]))}>
+          <button key={c} className={`chip ${cats.includes(c) ? "on" : ""}`} aria-pressed={cats.includes(c)} onClick={() => setCats((cur) => (cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c]))}>
             {catName(c)}
           </button>
         ))}
@@ -243,15 +247,32 @@ export function Browse({ type: initialType, instanceId }: { type?: ProjectType; 
       {type === "mod" && inst?.loader === "vanilla" && <div className="hint-bar warn">{t("browse.vanilla_mods")}</div>}
 
       {hits === null ? (
-        <div className="results">
+        <div className="results" aria-busy="true">
           {[0, 1, 2, 3, 4].map((i) => (
-            <div key={i} className="skeleton" style={{ height: 96 }} />
+            <div key={i} className="skeleton" style={{ height: 96 }} aria-hidden="true" />
           ))}
         </div>
       ) : offline ? (
-        <Empty icon={<WifiOff size={36} className="faint" />} title={t("browse.offline")} />
+        <Empty icon={<WifiOff size={36} className="faint" />} title={t("browse.load_failed")}>
+          <button className="btn" onClick={() => setRetryKey((k) => k + 1)}>
+            {t("common.retry")}
+          </button>
+        </Empty>
       ) : hits.length === 0 ? (
-        <Empty icon={<Search size={36} className="faint" />} title={t("browse.nothing")} text={t("browse.nothing_text")} />
+        <Empty icon={<Search size={36} className="faint" />} title={t("browse.nothing")} text={t("browse.nothing_text")}>
+          {(query || cats.length > 0 || sort !== "relevance") && (
+            <button
+              className="btn"
+              onClick={() => {
+                setQuery("");
+                setCats([]);
+                setSort("relevance");
+              }}
+            >
+              {t("common.reset_filters")}
+            </button>
+          )}
+        </Empty>
       ) : (
         <>
           <p className="faint" style={{ fontSize: 12.5, margin: "4px 2px 10px" }}>
@@ -263,7 +284,7 @@ export function Browse({ type: initialType, instanceId }: { type?: ProjectType; 
               const isBusy = busy.has(h.project_id);
               const canInstall = type === "modpack" || (!!inst && !(type === "mod" && inst.loader === "vanilla"));
               return (
-                <div key={h.project_id} className="result" onClick={() => setOpen(h)}>
+                <div key={h.project_id} className="result" aria-label={h.title} {...pressable(() => setOpen(h))}>
                   <div className="result-icon">{h.icon_url ? <img src={h.icon_url} alt="" loading="lazy" /> : <Package size={26} className="faint" />}</div>
                   <div className="grow" style={{ minWidth: 0 }}>
                     <div className="row" style={{ gap: 8 }}>
@@ -278,12 +299,9 @@ export function Browse({ type: initialType, instanceId }: { type?: ProjectType; 
                         <Download size={13} />
                         {compact(h.downloads)}
                       </span>
-                      <span>
-                        <Heart size={13} />
-                        {compact(h.follows)}
-                      </span>
                       <span>{t("browse.updated", { when: ago(new Date(h.date_modified).getTime()) })}</span>
-                      {(h.display_categories ?? h.categories).slice(0, 4).map((c) => (
+                      {/* Повний список тегів у деталях проєкту; тут лише те, що вирішує, чи підійде. */}
+                      {(type === "mod" ? (inst && h.categories.includes(inst.loader) ? [inst.loader] : []) : h.categories.filter((c) => BRANDS[c]).slice(0, 2)).map((c) => (
                         <span key={c} className="tag">
                           {catName(c)}
                         </span>
@@ -292,10 +310,10 @@ export function Browse({ type: initialType, instanceId }: { type?: ProjectType; 
                   </div>
                   <div onClick={(e) => e.stopPropagation()}>
                     {isInstalled ? (
-                      <button className="btn sm" disabled>
+                      <span className="installed-mark">
                         <Check size={14} />
                         {t("common.installed")}
-                      </button>
+                      </span>
                     ) : (
                       <button className={`btn sm ${type === "modpack" ? "blue" : "primary"}`} disabled={!canInstall || isBusy} onClick={() => install(h)}>
                         {isBusy ? <div className="spinner" style={{ width: 13, height: 13 }} /> : <Download size={14} />}
@@ -335,6 +353,7 @@ export function Browse({ type: initialType, instanceId }: { type?: ProjectType; 
 function ProjectModal(props: { hit: SearchHit; type: ProjectType; inst: Instance | null; installed: boolean; busy: boolean; onInstall: (versionId?: string) => void; onClose: () => void }) {
   const { hit, inst, type } = props;
   const [project, setProject] = useState<Json | null>(null);
+  const [projectError, setProjectError] = useState<string | null>(null);
   const [versions, setVersions] = useState<Json[] | null>(null);
   const [tab, setTab] = useState<"desc" | "versions">("desc");
   const [shot, setShot] = useState(0);
@@ -343,15 +362,22 @@ function ProjectModal(props: { hit: SearchHit; type: ProjectType; inst: Instance
   const [ld, setLd] = useState("");
   const [limit, setLimit] = useState(50);
 
+  // Від полів, а не від об'єкта збірки: він оновлюється після кожного встановлення, і запити повторювались би.
+  const instLoader = inst?.loader;
+  const instMc = inst?.mcVersion;
   useEffect(() => {
-    api.project(hit.project_id).then(setProject).catch(fail);
-    const loaders = inst && type === "mod" ? (inst.loader === "quilt" ? ["quilt", "fabric"] : [inst.loader]) : [];
-    const games = inst ? [inst.mcVersion] : [];
+    setProjectError(null);
+    api
+      .project(hit.project_id)
+      .then(setProject)
+      .catch((e) => setProjectError(errText(errorOf(e))));
+    const loaders = instLoader && type === "mod" ? (instLoader === "quilt" ? ["quilt", "fabric"] : [instLoader]) : [];
+    const games = instMc ? [instMc] : [];
     api
       .projectVersions(hit.project_id, loaders, games)
       .then(setVersions)
       .catch(() => setVersions([]));
-  }, [hit.project_id, inst, type]);
+  }, [hit.project_id, inst?.id, instMc, instLoader, type]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const body = useMemo(() => {
     if (!project?.body) return "";
@@ -403,14 +429,19 @@ function ProjectModal(props: { hit: SearchHit; type: ProjectType; inst: Instance
               <Heart size={13} />
               {compact(hit.follows)}
             </span>
+            {(hit.display_categories ?? hit.categories).map((c) => (
+              <span key={c} className="tag">
+                {catName(c)}
+              </span>
+            ))}
           </div>
         </div>
         <div className="proj-actions">
           {props.installed ? (
-            <button className="btn" disabled>
+            <span className="installed-mark">
               <Check size={15} />
               {t("common.installed")}
-            </button>
+            </span>
           ) : (
             <button className={`btn ${type === "modpack" ? "blue" : "primary"}`} disabled={!canInstall || props.busy} onClick={() => props.onInstall()}>
               {props.busy ? <div className="spinner" style={{ width: 14, height: 14 }} /> : <Download size={15} />}
@@ -473,6 +504,8 @@ function ProjectModal(props: { hit: SearchHit; type: ProjectType; inst: Instance
               }
             }}
           />
+        ) : projectError ? (
+          <p className="faint">{projectError}</p>
         ) : (
           <div className="skeleton" style={{ height: 200 }} />
         )

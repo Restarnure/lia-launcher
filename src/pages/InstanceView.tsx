@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { ArrowLeft, Check, Clock, Compass, FilePlus2, FolderOpen, Globe2, ImageIcon, Package, Play, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Clock, Compass, FilePlus2, FolderOpen, Globe2, ImageIcon, Package, Play, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { api, type Json, type ContentItem, type ContentKind, type ContentUpdate, type Instance, type Shot, type World } from "../lib/api";
 import { ago, bytes, date, duration } from "../lib/format";
 import { t, type Key } from "../lib/i18n";
@@ -42,7 +42,7 @@ export function InstanceView({ id, tab }: { id: string; tab?: InstanceTab }) {
           <InstanceIcon inst={inst} size={72} />
         </div>
         <div className="grow" style={{ minWidth: 0 }}>
-          <h1 className="ellipsis">{inst.name}</h1>
+          <h1 className="ellipsis" title={inst.name}>{inst.name}</h1>
           <div className="row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
             <span className="badge">Minecraft {inst.mcVersion}</span>
             <LoaderBadge loader={inst.loader} version={inst.loaderVersion ? shortLoader(inst) : undefined} />
@@ -82,7 +82,7 @@ export function InstanceView({ id, tab }: { id: string; tab?: InstanceTab }) {
 
       <nav className="tabs">
         {TABS.map((k) => (
-          <button key={k} className={`tab ${k === current ? "on" : ""}`} onClick={() => navigate({ page: "instance", id, tab: k })}>
+          <button key={k} className={`tab ${k === current ? "on" : ""}`} aria-current={k === current ? "page" : undefined} onClick={() => navigate({ page: "instance", id, tab: k })}>
             {t(`inst.tab.${k}` as Key)}
           </button>
         ))}
@@ -255,6 +255,7 @@ function ContentTab({ inst, kind }: { inst: Instance; kind: ContentKind }) {
     try {
       const name = await api.contentToggle(inst.id, kind, item.file);
       setItems((cur) => cur?.map((i) => (i.file === item.file ? { ...i, file: name, enabled: !i.enabled } : i)) ?? null);
+      setUpdates((cur) => cur?.map((u) => (u.file === item.file ? { ...u, file: name } : u)) ?? null);
     } catch (e) {
       fail(e);
     }
@@ -265,6 +266,7 @@ function ContentTab({ inst, kind }: { inst: Instance; kind: ContentKind }) {
     try {
       await api.contentRemove(inst.id, kind, item.file);
       setItems((cur) => cur?.filter((i) => i.file !== item.file) ?? null);
+      setUpdates((cur) => cur?.filter((u) => u.file !== item.file) ?? null);
     } catch (e) {
       fail(e);
     }
@@ -330,6 +332,12 @@ function ContentTab({ inst, kind }: { inst: Instance; kind: ContentKind }) {
         ) : (
           <Empty icon={<Package size={38} className="faint" />} title={t(`inst.empty_${kind}` as Key)} text={t(`inst.empty_${kind}_text` as Key)} />
         )
+      ) : shown.length === 0 ? (
+        <Empty icon={<Search size={38} className="faint" />} title={t("instances.no_match")}>
+          <button className="btn" onClick={() => setQ("")}>
+            {t("common.clear_search")}
+          </button>
+        </Empty>
       ) : (
         <div className="list">
           {shown.map((item) => {
@@ -338,20 +346,17 @@ function ContentTab({ inst, kind }: { inst: Instance; kind: ContentKind }) {
             return (
               <div key={item.file} className={`list-row ${item.enabled ? "" : "off"}`}>
                 <div className="thumb">{item.iconUrl ? <img src={item.iconUrl} alt="" /> : <Package size={20} className="faint" />}</div>
-                <div
-                  className="grow"
-                  style={{ minWidth: 0, cursor: item.projectId ? "pointer" : undefined }}
-                  {...(item.projectId && {
-                    role: "button",
-                    tabIndex: 0,
-                    title: t("inst.change_version"),
-                    onClick: () => setPicking(item),
-                    onKeyDown: (e: React.KeyboardEvent) => e.key === "Enter" && setPicking(item),
-                  })}
-                >
+                <div className="grow" style={{ minWidth: 0 }}>
                   <div className="row" style={{ gap: 8 }}>
                     <b className="ellipsis">{item.name}</b>
-                    {item.version && <span className="faint ellipsis" style={{ fontSize: 12.5, maxWidth: 220 }}>{item.version}</span>}
+                    {item.projectId ? (
+                      <button className="ver-btn" title={t("inst.change_version")} onClick={() => setPicking(item)}>
+                        <span className="ellipsis">{item.version || t("inst.change_version")}</span>
+                        <ChevronDown size={13} />
+                      </button>
+                    ) : (
+                      item.version && <span className="faint ellipsis" style={{ fontSize: 12.5, maxWidth: 220 }}>{item.version}</span>
+                    )}
                     {!item.enabled && <span className="badge">{t("inst.disabled")}</span>}
                   </div>
                   <small className="faint ellipsis" style={{ display: "block" }}>

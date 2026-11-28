@@ -247,6 +247,8 @@ export function DropHandler() {
 
   useEffect(() => {
     let un: (() => void) | undefined;
+    // Компонент міг зникнути раніше, ніж підписка встигла відбутися: тоді знімаємо її одразу.
+    let dead = false;
     getCurrentWebview()
       .onDragDropEvent(async (e) => {
         const p = e.payload;
@@ -289,8 +291,11 @@ export function DropHandler() {
           refreshInstances();
         }
       })
-      .then((f) => (un = f));
-    return () => un?.();
+      .then((f) => (dead ? f() : (un = f)));
+    return () => {
+      dead = true;
+      un?.();
+    };
   }, []);
 
   const message = useMemo(() => {

@@ -5,7 +5,7 @@ import { getLang, t } from "../lib/i18n";
 import { McText } from "../lib/mctext";
 import { fail, navigate, saveSettings, setState, toast, useInstanceTask, useStore } from "../lib/store";
 import { InstanceCard } from "../components/InstanceCard";
-import { Empty, InstanceIcon, PlayButton, Select, stageLabel } from "../components/ui";
+import { Empty, InstanceIcon, PlayButton, Select, TaskProgress } from "../components/ui";
 import { FriendsPlayButton } from "../components/LiaId";
 
 // Нотатки до оновлень потрібні лише для шапки: остання версія і її картинка.
@@ -66,7 +66,7 @@ export function Home() {
                 />
               </div>
               <FriendsPlayButton inst={current} />
-              <PlayButton inst={current} />
+              <PlayButton inst={current} label={t("home.launch_pack")} />
             </div>
           ) : (
             <div className="hero-play">
@@ -156,7 +156,6 @@ function FeaturedServer() {
   };
   const online = status && status !== "offline" ? status : null;
   const desc = getLang() === "uk" ? f.descriptionUk : f.descriptionEn;
-  const pct = task && task.total > 0 ? Math.floor((task.done / task.total) * 100) : 0;
 
   return (
     <section className="featured">
@@ -204,10 +203,7 @@ function FeaturedServer() {
       </div>
       <div className="featured-actions">
         {task ? (
-          <button className="play busy" onClick={(e) => e.detail < 2 && api.taskCancel(task.id)} title={t("common.cancel")}>
-            <div className={`fill ${task.total > 0 ? "" : "indeterminate"}`} style={{ width: `${pct}%` }} />
-            <span>{task.total > 0 ? `${stageLabel(task.stage)} · ${pct}%` : stageLabel(task.stage)}</span>
-          </button>
+          <TaskProgress task={task} />
         ) : running && inst ? (
           <PlayButton inst={inst} />
         ) : (

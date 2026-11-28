@@ -1,30 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { SkinViewer, WalkingAnimation } from "skinview3d";
-import { Brush, Check, FileUp, Pencil, Plus, Save, Search, Trash2, UserRound } from "lucide-react";
+import { Brush, Check, FileUp, Pencil, Plus, Save, Search, Shirt, Trash2, UserRound } from "lucide-react";
 import { api, type Account, type LibSkin, type SkinInfo, type SkinsState } from "../lib/api";
 import { t } from "../lib/i18n";
 import { skinThumb } from "../lib/skinrender";
 import { fail, navigate, refreshAccounts, setState, toast, useStore } from "../lib/store";
-import { confirmDialog, Empty, loadSkin, Modal, Seg, Select, SkinHead } from "../components/ui";
+import { confirmDialog, Empty, loadSkin, Modal, pressable, Seg, Select, SkinHead } from "../components/ui";
 
 type Pick = { key: string; libId?: string; defaultId?: string; name: string; data: string; slim: boolean; source: string };
 
 /** Мініатюра скіна в бібліотеці: 3D-знімок, поки він рендериться — сама текстура. */
 function SkinCard(props: { pick: Pick; active: boolean; applied: boolean; onClick: () => void; actions?: React.ReactNode }) {
   const [src, setSrc] = useState<string | null>(null);
+  const [broken, setBroken] = useState(false);
   useEffect(() => {
     let live = true;
+    setBroken(false);
     skinThumb(props.pick.key, props.pick.data, props.pick.slim)
       .then((u) => live && setSrc(u))
-      .catch(() => {});
+      .catch(() => live && setBroken(true));
     return () => {
       live = false;
     };
   }, [props.pick.key, props.pick.data, props.pick.slim]);
   return (
-    <div className={`skin-card ${props.active ? "on" : ""}`} onClick={props.onClick}>
-      <div className="skin-thumb">{src ? <img src={src} alt="" draggable={false} /> : <div className="spinner" />}</div>
+    <div className={`skin-card ${props.active ? "on" : ""}`} aria-label={props.pick.name} {...pressable(props.onClick, props.active)}>
+      <div className="skin-thumb">{src ? <img src={src} alt="" draggable={false} /> : broken ? <Shirt size={36} className="faint" /> : <div className="spinner" />}</div>
       <div className="skin-card-name ellipsis">{props.pick.name}</div>
       {props.applied && (
         <span className="skin-applied">
@@ -47,12 +49,16 @@ function Stage({ data, slim, cape }: { data: string | null; slim: boolean; cape:
   const viewer = useRef<SkinViewer | null>(null);
   useEffect(() => {
     const v = new SkinViewer({ canvas: canvas.current!, width: 300, height: 400, fov: 50, zoom: 0.8 });
-    v.autoRotate = true;
+    // Хто просив систему менше руху, тому модель стоїть, а крутити її можна мишею.
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    v.autoRotate = !still;
     v.autoRotateSpeed = 0.5;
     v.controls.enableZoom = false;
-    const anim = new WalkingAnimation();
-    anim.speed = 0.5;
-    v.animation = anim;
+    if (!still) {
+      const anim = new WalkingAnimation();
+      anim.speed = 0.5;
+      v.animation = anim;
+    }
     viewer.current = v;
     return () => {
       v.dispose();
@@ -152,13 +158,22 @@ export function Skins({ initialAccount }: { initialAccount?: string }) {
     return () => window.removeEventListener("lia:skins-changed", onDrop);
   }, [reload]);
 
+  // Відповідь для попереднього акаунта не має перезаписати скін і плащ поточного.
+  const accountRef = useRef(account?.id);
+  accountRef.current = account?.id;
   useEffect(() => {
     setCurrent(null);
+    setCape(null);
     if (!account) return;
+    let live = true;
     loadSkin(account.id).then((s) => {
+      if (!live) return;
       setCurrent(s);
       setCape(s.capes.find((c) => c.active)?.id ?? null);
     });
+    return () => {
+      live = false;
+    };
   }, [account?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Який скін бібліотеки зараз на акаунті (за адресою текстури Mojang).
@@ -233,7 +248,7 @@ export function Skins({ initialAccount }: { initialAccount?: string }) {
       const capeNow = current?.capes.find((c) => c.active)?.id ?? null;
       if (cape !== capeNow) await api.setCape(account.id, cape);
       const fresh = await loadSkin(account.id, true);
-      setCurrent(fresh);
+      if (accountRef.current === account.id) setCurrent(fresh);
       await reload();
       refreshAccounts();
       toast("success", t("skins.applied_toast"));
@@ -364,10 +379,17 @@ export function Skins({ initialAccount }: { initialAccount?: string }) {
                 </div>
               </div>
             )}
-            <button className="btn primary lg" disabled={!pick || busy || !!unchanged} onClick={apply}>
-              {busy ? <div className="spinner" style={{ width: 16, height: 16 }} /> : <Check size={17} />}
-              {unchanged ? t("skins.applied") : t("skins.apply")}
-            </button>
+            {unchanged && !busy ? (
+              <div className="skin-applied-state">
+                <Check size={16} />
+                {t("skins.is_applied")}
+              </div>
+            ) : (
+              <button className="btn primary lg" disabled={!pick || busy} onClick={apply}>
+                {busy ? <div className="spinner" style={{ width: 16, height: 16 }} /> : <Check size={17} />}
+                {t("skins.apply")}
+              </button>
+            )}
           </div>
         </aside>
 

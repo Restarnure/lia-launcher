@@ -69,7 +69,11 @@ export function Instances() {
           </Empty>
         </div>
       ) : shown.length === 0 ? (
-        <Empty title={t("instances.no_match")} />
+        <Empty icon={<Search size={40} className="faint" />} title={t("instances.no_match")}>
+          <button className="btn" onClick={() => setQ("")}>
+            {t("common.clear_search")}
+          </button>
+        </Empty>
       ) : (
         <div className="igrid">
           {shown.map((i) => (

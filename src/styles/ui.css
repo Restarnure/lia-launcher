@@ -17,7 +17,7 @@
   transition: background 0.14s, border-color 0.14s, transform 0.08s, box-shadow 0.14s, opacity 0.14s;
 }
 
-.btn:hover {
+.btn:hover:not(:disabled) {
   background: var(--surface-3);
 }
 
@@ -59,7 +59,7 @@
   box-shadow: 0 8px 24px -12px rgba(255, 210, 63, 0.7), inset 0 -3px 0 rgba(0, 0, 0, 0.12);
 }
 
-.btn.primary:hover {
+.btn.primary:hover:not(:disabled) {
   background: var(--yellow-hi);
 }
 
@@ -69,23 +69,15 @@
   box-shadow: none;
 }
 
-.btn.primary:disabled:hover {
-  background: var(--yellow);
-}
-
-.btn.blue:disabled:hover {
-  background: var(--blue);
-}
-
 .btn.blue {
-  background: var(--blue);
+  background: var(--action-blue);
   border-color: transparent;
   color: #fff;
   box-shadow: 0 8px 24px -12px rgba(61, 123, 255, 0.8), inset 0 -3px 0 rgba(0, 0, 0, 0.15);
 }
 
-.btn.blue:hover {
-  background: var(--blue-hi);
+.btn.blue:hover:not(:disabled) {
+  background: var(--action-blue-hover);
 }
 
 .btn.ghost {
@@ -94,7 +86,7 @@
   color: var(--text-2);
 }
 
-.btn.ghost:hover {
+.btn.ghost:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.06);
   color: var(--text);
 }
@@ -105,7 +97,7 @@
   color: #ff8a96;
 }
 
-.btn.danger:hover {
+.btn.danger:hover:not(:disabled) {
   background: rgba(255, 92, 108, 0.2);
 }
 
@@ -202,7 +194,7 @@
   padding: 0 12px;
   border-radius: var(--r);
   background: var(--field);
-  border: 1px solid var(--border-2);
+  border: 1px solid var(--control-border);
   outline: none;
   transition: border-color 0.14s, box-shadow 0.14s;
   user-select: text;
@@ -258,7 +250,8 @@
 }
 
 .hint {
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--text-3);
 }
 
@@ -320,6 +313,12 @@ a.hint:hover {
   outline: none;
 }
 
+/* outline: none вище прибирав і рамку фокусу з клавіатури. */
+.slider:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 18px;
@@ -377,16 +376,22 @@ a.hint:hover {
   padding: 0 10px 0 12px;
   border-radius: var(--r);
   background: var(--field);
-  border: 1px solid var(--border-2);
+  border: 1px solid var(--control-border);
   text-align: left;
-  transition: border-color 0.14s;
+  transition: border-color 0.14s, opacity 0.14s;
 }
 
-.select-btn:hover {
-  border-color: rgba(148, 163, 184, 0.3);
+.select-btn:hover:not(:disabled) {
+  border-color: var(--text-3);
 }
 
-.select-btn.open {
+.select-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.select-btn.open,
+.select-btn.open:hover {
   border-color: var(--blue);
 }
 
@@ -847,6 +852,11 @@ a.hint:hover {
 .empty p {
   max-width: 380px;
   font-size: 13px;
+  line-height: 1.5;
+}
+
+.empty.compact {
+  padding: 28px 16px;
 }
 
 /* ------------------------------------------------------------ задачі */
@@ -994,7 +1004,7 @@ a.hint:hover {
   display: grid;
   place-items: center;
   border-radius: 5px;
-  border: 1.5px solid rgba(148, 163, 184, 0.45);
+  border: 1.5px solid var(--control-border);
   color: var(--yellow-ink);
   transition: background 0.12s, border-color 0.12s;
 }

@@ -4,7 +4,7 @@ import { Check, Plus, Shirt, Trash2, UserRound } from "lucide-react";
 import { api, type Account, type SkinInfo } from "../lib/api";
 import { t } from "../lib/i18n";
 import { fail, navigate, refreshAccounts, setState, useStore } from "../lib/store";
-import { confirmDialog, Empty, loadSkin, SkinHead, Switch } from "../components/ui";
+import { confirmDialog, Empty, loadSkin, pressable, SkinHead, Switch } from "../components/ui";
 import { LiaIdCard } from "../components/LiaId";
 
 export function Accounts() {
@@ -47,10 +47,11 @@ export function Accounts() {
               <div
                 key={a.id}
                 className={`acc ${a.id === current?.id ? "viewing" : ""}`}
-                onClick={() => {
+                aria-label={a.name}
+                {...pressable(() => {
                   setViewId(a.id);
                   if (a.id !== selected) api.selectAccount(a.id).then(refreshAccounts).catch(fail);
-                }}
+                }, a.id === selected)}
               >
                 <SkinHead accountId={a.id} name={a.name} size={42} />
                 <div className="grow" style={{ minWidth: 0 }}>
@@ -72,6 +73,7 @@ export function Accounts() {
                     remove(a);
                   }}
                   title={t("common.delete")}
+                  aria-label={t("common.delete")}
                 >
                   <Trash2 size={15} />
                 </button>

@@ -35,8 +35,6 @@ export function useLia<T>(sel: (s: LiaState) => T): T {
   );
 }
 
-export const liaState = () => st;
-
 let ws: WebSocket | null = null;
 let retry: ReturnType<typeof setTimeout> | null = null;
 

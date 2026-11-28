@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Check as CheckIcon, ChevronDown, MoreHorizontal, Play, Search, Square, X } from "lucide-react";
-import type { Instance, Loader, SkinInfo } from "../lib/api";
+import type { Instance, Loader, SkinInfo, TaskEvent } from "../lib/api";
 import { api } from "../lib/api";
 import { blockImage } from "../lib/blocks";
 import { t, type Key } from "../lib/i18n";
@@ -10,8 +10,13 @@ import { getState, kill, launch, useInstanceTask, useStore } from "../lib/store"
 
 // ------------------------------------------------------------ модальне вікно
 
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+
 export function Modal(props: { title?: ReactNode; onClose: () => void; children: ReactNode; foot?: ReactNode; size?: "wide" | "xwide"; icon?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  // Запам'ятовуємо ще під час рендеру: autoFocus усередині вікна забирає фокус раніше за ефекти.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => {
     // Escape закриває лише верхнє вікно, а відкритий список раніше за вікно під ним.
     const onKey = (e: KeyboardEvent) =>
@@ -19,13 +24,37 @@ export function Modal(props: { title?: ReactNode; onClose: () => void; children:
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [props.onClose]);
+  useEffect(() => {
+    const overlay = ref.current!;
+    const box = overlay.firstElementChild as HTMLElement;
+    if (!box.contains(document.activeElement)) box.focus();
+    // Tab ходить лише по верхньому вікну і відкритих із нього списках.
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || [...document.querySelectorAll(".overlay")].pop() !== overlay) return;
+      const scope = [box, ...document.querySelectorAll<HTMLElement>(".popover")];
+      const items = scope.flatMap((n) => [...n.querySelectorAll<HTMLElement>(FOCUSABLE)]).filter((el) => el.offsetParent !== null);
+      const a = document.activeElement;
+      if (!items.length) return e.preventDefault();
+      const edge = e.shiftKey ? items[0] : items[items.length - 1];
+      if (!scope.some((n) => n.contains(a)) || a === edge || a === box) {
+        e.preventDefault();
+        (e.shiftKey ? items[items.length - 1] : items[0]).focus();
+      }
+    };
+    window.addEventListener("keydown", onTab);
+    return () => {
+      window.removeEventListener("keydown", onTab);
+      // Вікно справді закрилось (а не перемонтування в StrictMode): фокус назад на кнопку, що його відкрила.
+      if (!overlay.isConnected && opener?.isConnected) opener.focus();
+    };
+  }, [opener]);
   return createPortal(
     <div ref={ref} className="overlay" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div className={`modal ${props.size ?? ""}`} role="dialog" aria-modal="true">
+      <div className={`modal ${props.size ?? ""}`} role="dialog" aria-modal="true" tabIndex={-1} aria-labelledby={props.title !== undefined ? titleId : undefined}>
         {props.title !== undefined && (
           <div className="modal-head">
             {props.icon}
-            <h2>{props.title}</h2>
+            <h2 id={titleId}>{props.title}</h2>
             <button className="btn ghost icon sm" onClick={props.onClose} aria-label={t("common.close")}>
               <X size={18} />
             </button>
@@ -50,9 +79,15 @@ interface ConfirmReq {
 }
 
 let showConfirm: ((r: ConfirmReq | null) => void) | null = null;
+let pending: ConfirmReq | null = null;
 
 export function confirmDialog(o: Omit<ConfirmReq, "resolve">): Promise<boolean> {
-  return new Promise((resolve) => showConfirm?.({ ...o, resolve }));
+  return new Promise((resolve) => {
+    // Новий діалог заміняє попередній: той вважаємо скасованим, щоб його очікування не зависло.
+    pending?.resolve(false);
+    pending = { ...o, resolve };
+    showConfirm?.(pending);
+  });
 }
 
 export function ConfirmHost() {
@@ -66,6 +101,7 @@ export function ConfirmHost() {
   if (!req) return null;
   const done = (v: boolean) => {
     req.resolve(v);
+    if (pending === req) pending = null;
     setReq(null);
   };
   return (
@@ -246,6 +282,9 @@ export function Menu(props: { items: MenuItem[]; trigger?: ReactNode; className?
   const btn = useRef<HTMLButtonElement>(null);
   const close = useMemo(() => () => setOpen(false), []);
   const { pos, pop } = usePopover(open, btn, close, 210);
+  useEffect(() => {
+    if (open && pos) pop.current?.querySelector<HTMLElement>(".option")?.focus();
+  }, [open, pos, pop]);
   return (
     <>
       <button
@@ -262,15 +301,23 @@ export function Menu(props: { items: MenuItem[]; trigger?: ReactNode; className?
       {open &&
         pos &&
         createPortal(
-          <div ref={pop} className="popover" style={{ top: pos.top, left: Math.max(10, pos.left - (210 - (btn.current?.offsetWidth ?? 0))), width: 210 }}>
+          <div
+            ref={pop}
+            className="popover"
+            role="menu"
+            style={{ top: pos.top, left: Math.max(10, pos.left - (210 - (btn.current?.offsetWidth ?? 0))), width: 210 }}
+            onKeyDown={(e) => e.key === "Escape" && btn.current?.focus()}
+          >
             {props.items.map((it, i) => (
               <div key={i}>
                 {it.separator && <div className="menu-sep" />}
                 <button
                   className={`option ${it.danger ? "danger" : ""}`}
+                  role="menuitem"
                   onClick={(e) => {
                     e.stopPropagation();
                     setOpen(false);
+                    btn.current?.focus();
                     it.onClick();
                   }}
                 >
@@ -305,12 +352,28 @@ export function Seg<T extends string>(props: { value: T; options: { value: T; la
   return (
     <div className="seg">
       {props.options.map((o) => (
-        <button key={o.value} className={o.value === props.value ? "on" : ""} onClick={() => props.onChange(o.value)}>
+        <button key={o.value} className={o.value === props.value ? "on" : ""} aria-pressed={o.value === props.value} onClick={() => props.onChange(o.value)}>
           {o.label}
         </button>
       ))}
     </div>
   );
+}
+
+/** Картка з головною дією на всій площі: відкривається і з клавіатури (Enter, пробіл), вкладені кнопки не зачіпає. */
+export function pressable(onPress: () => void, pressed?: boolean) {
+  return {
+    role: "button",
+    tabIndex: 0,
+    "aria-pressed": pressed,
+    onClick: onPress,
+    onKeyDown: (e: ReactKeyboardEvent) => {
+      if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        onPress();
+      }
+    },
+  };
 }
 
 export function Slider(props: { value: number; min: number; max: number; step?: number; onChange: (v: number) => void }) {
@@ -366,7 +429,9 @@ export function dataFile(...parts: string[]): string {
 }
 
 export function InstanceIcon({ inst, size = 48 }: { inst: Pick<Instance, "id" | "icon">; size?: number }) {
-  const [broken, setBroken] = useState(false);
+  // Запам'ятовуємо, яка саме іконка не завантажилась: нова має отримати свій шанс.
+  const [brokenIcon, setBrokenIcon] = useState<string | null>(null);
+  const broken = brokenIcon === inst.icon;
   let src: string;
   if (inst.icon.startsWith("custom") && !broken) src = `${dataFile("instances", inst.id, "icon.png")}?v=${inst.icon.split(":")[1] ?? ""}`;
   else if (inst.icon === "featured:shotam") src = blockImage("shotam", 128);
@@ -379,7 +444,7 @@ export function InstanceIcon({ inst, size = 48 }: { inst: Pick<Instance, "id" | 
       height={size}
       alt=""
       draggable={false}
-      onError={() => setBroken(true)}
+      onError={() => setBrokenIcon(inst.icon)}
       style={{ borderRadius: custom ? size / 5 : 0, objectFit: "cover", imageRendering: custom ? "auto" : "pixelated", flex: "none" }}
     />
   );
@@ -391,10 +456,12 @@ const skinCache = new Map<string, Promise<SkinInfo>>();
 
 export function loadSkin(accountId: string, fresh = false): Promise<SkinInfo> {
   if (fresh || !skinCache.has(accountId)) {
-    skinCache.set(
-      accountId,
-      api.skin(accountId).catch(() => ({ skin: null, slim: false, capes: [], source: "default" as const })),
-    );
+    const req: Promise<SkinInfo> = api.skin(accountId).catch(() => {
+      // Невдачу не кешуємо, інакше акаунт лишиться без скіна до перезапуску.
+      if (skinCache.get(accountId) === req) skinCache.delete(accountId);
+      return { skin: null, slim: false, capes: [], source: "default" as const };
+    });
+    skinCache.set(accountId, req);
   }
   return skinCache.get(accountId)!;
 }
@@ -470,19 +537,33 @@ export async function stopGame(id: string) {
   if (await confirmDialog({ title: t("game.stop_q"), text: t("game.stop_text"), ok: t("common.stop"), danger: true })) await kill(id);
 }
 
+/** Хід запуску: смуга лише показує стан, а скасування окремою кнопкою, щоб не скасувати запуск випадковим кліком. */
+export function TaskProgress({ task, size }: { task: TaskEvent; size?: "sm" }) {
+  const known = task.total > 0;
+  const pct = known ? Math.floor((task.done / task.total) * 100) : 0;
+  // «×» стоїть там, де була «Грати»: другий клік подвійного натискання не має скасувати запуск.
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setArmed(true), 600);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div className="play-task">
+      <div className={`play busy ${size ?? ""}`} role="progressbar" aria-label={stageLabel(task.stage)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={known ? pct : undefined}>
+        <div className={`fill ${known ? "" : "indeterminate"}`} style={{ width: `${pct}%` }} />
+        <span className="ellipsis">{known ? `${stageLabel(task.stage)} · ${pct}%` : stageLabel(task.stage)}</span>
+      </div>
+      <button className={`btn icon ${size ?? ""}`} onClick={() => armed && api.taskCancel(task.id)} aria-label={t("game.cancel_launch")} title={t("game.cancel_launch")}>
+        <X size={size ? 15 : 18} />
+      </button>
+    </div>
+  );
+}
+
 export function PlayButton({ inst, size, server, label }: { inst: Instance; size?: "sm"; server?: { host: string; port?: number }; label?: string }) {
   const running = useStore((s) => s.running[inst.id]);
   const task = useInstanceTask(inst.id);
-  if (task) {
-    const pct = task.total > 0 ? Math.floor((task.done / task.total) * 100) : 0;
-    return (
-      // Другий клік подвійного натискання «Грати» влучає вже в цю кнопку, і це не скасування.
-      <button className={`play busy ${size ?? ""}`} onClick={(e) => e.detail < 2 && api.taskCancel(task.id)} title={t("common.cancel")}>
-        <div className={`fill ${task.total > 0 ? "" : "indeterminate"}`} style={{ width: `${pct}%` }} />
-        <span className="ellipsis">{task.total > 0 ? `${stageLabel(task.stage)} · ${pct}%` : stageLabel(task.stage)}</span>
-      </button>
-    );
-  }
+  if (task) return <TaskProgress task={task} size={size} />;
   if (running) {
     return (
       <button className={`play running ${size ?? ""}`} onClick={() => stopGame(inst.id)} title={t("common.stop")}>

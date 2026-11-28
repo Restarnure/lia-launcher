@@ -5,7 +5,7 @@ import { ArrowUpCircle, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { bytes } from "../lib/format";
 import { t } from "../lib/i18n";
-import { fail, setState, useStore } from "../lib/store";
+import { fail, getState, setState, useStore } from "../lib/store";
 import { checkForUpdate, installUpdate } from "../lib/updater";
 import { Modal, Progress } from "./ui";
 
@@ -84,9 +84,10 @@ export function ForcedUpdate() {
   const st = useStore((s) => s.update);
   const running = useStore((s) => Object.keys(s.running).length > 0);
   const version = useStore((s) => s.info?.version ?? "");
+  // Лише раз при показі: невдала перевірка повертає стан idle, і залежність від стану крутила б її без кінця.
   useEffect(() => {
-    if (st.status === "idle") checkForUpdate(false);
-  }, [st.status]);
+    if (getState().update.status === "idle") checkForUpdate(false);
+  }, []);
   const busy = st.status === "downloading" || st.status === "installing";
   const pct = st.status === "downloading" && st.total > 0 ? (st.done / st.total) * 100 : 0;
   return (

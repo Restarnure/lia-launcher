@@ -111,11 +111,14 @@ export function SkinEditor({ start }: { start?: EditorStart }) {
         img.src = data;
         await img.decode();
         const tmp = new SkinViewer({ width: 1, height: 1, renderPaused: true });
-        tmp.loadSkin(img, { model: "default" });
-        g.drawImage(tmp.skinCanvas, 0, 0, 64, 64);
-        tmp.dispose();
-        // dispose() не звільняє WebGL-контекст, а їх у сторінки ~16: зайві губляться разом із живими переглядами.
-        tmp.renderer.forceContextLoss();
+        try {
+          tmp.loadSkin(img, { model: "default" });
+          g.drawImage(tmp.skinCanvas, 0, 0, 64, 64);
+        } finally {
+          tmp.dispose();
+          // dispose() не звільняє WebGL-контекст, а їх у сторінки ~16: зайві губляться разом із живими переглядами.
+          tmp.renderer.forceContextLoss();
+        }
       }
       undo.current = [];
       redo.current = [];
@@ -347,10 +350,11 @@ export function SkinEditor({ start }: { start?: EditorStart }) {
         </button>
         <input className="input editor-name" value={name} maxLength={32} onChange={(e) => setName(e.target.value)} />
         <div className="grow" />
-        <button className="btn ghost icon" title={`${t("editor.undo")} (Ctrl+Z)`} onClick={() => history(undo, redo)}>
+        {/* Стеки в ref, але кожна зміна в них іде разом із bump(), тож стан кнопок свіжий. */}
+        <button className="btn ghost icon" title={`${t("editor.undo")} (Ctrl+Z)`} aria-label={t("editor.undo")} disabled={undo.current.length === 0} onClick={() => history(undo, redo)}>
           <Undo2 size={17} />
         </button>
-        <button className="btn ghost icon" title={`${t("editor.redo")} (Ctrl+Y)`} onClick={() => history(redo, undo)}>
+        <button className="btn ghost icon" title={`${t("editor.redo")} (Ctrl+Y)`} aria-label={t("editor.redo")} disabled={redo.current.length === 0} onClick={() => history(redo, undo)}>
           <Redo2 size={17} />
         </button>
         <button className="btn" onClick={() => setOpenPicker(true)}>
@@ -376,7 +380,7 @@ export function SkinEditor({ start }: { start?: EditorStart }) {
         <div className="editor-tools card">
           <div className="editor-label">{t("editor.tools")}</div>
           {TOOLS.map((tl) => (
-            <button key={tl.id} className={`tool ${tool === tl.id ? "on" : ""}`} onClick={() => setTool(tl.id)}>
+            <button key={tl.id} className={`tool ${tool === tl.id ? "on" : ""}`} aria-pressed={tool === tl.id} onClick={() => setTool(tl.id)}>
               {tl.icon}
               <span className="grow">{t(tl.label)}</span>
               <kbd>{tl.key.toUpperCase()}</kbd>
@@ -385,12 +389,12 @@ export function SkinEditor({ start }: { start?: EditorStart }) {
           <div className="editor-label">{t("editor.size")}</div>
           <div className="tool-sizes">
             {[1, 2, 3, 4].map((n) => (
-              <button key={n} className={`tool size ${size === n ? "on" : ""}`} title={`${n}×${n} ([ ])`} onClick={() => setSize(n)}>
+              <button key={n} className={`tool size ${size === n ? "on" : ""}`} aria-pressed={size === n} title={`${n}×${n} ([ ])`} onClick={() => setSize(n)}>
                 <span style={{ width: 2 + n * 3, height: 2 + n * 3 }} />
               </button>
             ))}
           </div>
-          <button className={`tool ${mirrorOn ? "on" : ""}`} onClick={() => setMirrorOn((v) => !v)}>
+          <button className={`tool ${mirrorOn ? "on" : ""}`} aria-pressed={mirrorOn} onClick={() => setMirrorOn((v) => !v)}>
             <FlipHorizontal2 size={18} />
             <span className="grow">{t("editor.mirror")}</span>
             <kbd>M</kbd>
@@ -694,7 +698,7 @@ function Flat(props: {
     <div className="card editor-flat">
       <div className="row" style={{ marginBottom: 8 }}>
         <span className="editor-label grow">{t("editor.flat")}</span>
-        <button className={`btn ghost sm ${props.grid ? "on" : ""}`} onClick={props.onGrid}>
+        <button className={`btn ghost sm ${props.grid ? "on" : ""}`} aria-pressed={props.grid} onClick={props.onGrid}>
           <Grid3x3 size={14} />
           {t("editor.grid")}
         </button>
