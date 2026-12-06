@@ -500,6 +500,13 @@ pub async fn launch_instance(state: Arc<AppState>, id: String, server: Option<(S
     if launch::get(&id).is_some() {
         return Err(err("already_running", "ця збірка вже запущена"));
     }
+    // Збірка сервера (з кнопки на головній чи з бібліотеки) дотягує нові моди з його списку.
+    if inst.featured.is_some() {
+        let f = servers::featured(&ctx).await;
+        if inst.featured.as_deref() == Some(f.id.as_str()) && inst.mc_version == f.mc_version && inst.loader == f.loader {
+            sync_featured_mods(&ctx, &inst, &f).await?;
+        }
+    }
     let settings = state.settings();
     let task = ctx.task_for(inst.name.clone(), &inst.id);
     let r: Result<()> = async {
@@ -658,31 +665,41 @@ pub async fn featured_play(state: S<'_>) -> Result<String> {
         inst.version_id = (f.loader == "vanilla").then(|| f.mc_version.clone());
         instances::save(&ctx.paths, &inst)?;
     }
-    if !f.mods.is_empty() && launch::get(&inst.id).is_none() {
-        let task = ctx.task_for(f.name.clone(), &inst.id);
-        let mods_dir = ctx.paths.game_dir(&inst.id).join("mods");
-        for slug in &f.mods {
-            // Без модів (голосовий чат) грати однаково можна, тому помилку не блокуємо.
-            if let Ok(p) = modrinth::project(&ctx, slug).await {
-                let pid = p["id"].as_str().unwrap_or("").to_string();
-                let index = content::Index::load(&ctx.paths, &inst.id);
-                let present = index.files_of(&pid).iter().any(|f| mods_dir.join(f).exists() || mods_dir.join(format!("{f}.disabled")).exists());
-                if !present || modrinth_outdated(&ctx, &inst, &pid).await {
-                    let _ = modrinth::install(&ctx, &inst, &pid, None, &task).await;
-                }
-            }
-        }
-        // Скасували встановлення модів: гру не запускаємо.
-        let r = task.check();
-        task.finish(&r);
-        r?;
-    }
     // Сервер у списку «Мультиплеєр», навіть якщо гравець його звідти прибрав.
     servers::seed_servers(&ctx.paths.game_dir(&inst.id), &f);
     state.app.emit("instances-changed", ()).ok();
     let id = inst.id.clone();
     launch_instance(state.inner().clone(), id.clone(), Some((f.address.clone(), f.port)), None, false).await?;
     Ok(id)
+}
+
+/// Дотягує в збірку сервера моди з його списку: нові з'являються в гравців при наступному запуску.
+async fn sync_featured_mods(ctx: &Ctx, inst: &Instance, f: &servers::Featured) -> Result<()> {
+    if f.mods.is_empty() {
+        return Ok(());
+    }
+    let task = ctx.task_for(f.name.clone(), &inst.id);
+    let mods_dir = ctx.paths.game_dir(&inst.id).join("mods");
+    for slug in &f.mods {
+        // Без модів (голосовий чат) грати однаково можна, тому помилку не блокуємо.
+        match modrinth::project(ctx, slug).await {
+            Ok(p) => {
+                let pid = p["id"].as_str().unwrap_or("").to_string();
+                let index = content::Index::load(&ctx.paths, &inst.id);
+                let present = index.files_of(&pid).iter().any(|name| mods_dir.join(name).exists() || mods_dir.join(format!("{name}.disabled")).exists());
+                if !present || modrinth_outdated(ctx, inst, &pid).await {
+                    let _ = modrinth::install(ctx, inst, &pid, None, &task).await;
+                }
+            }
+            // Modrinth недоступний: решту модів не чекаємо, граємо з тим, що є.
+            Err(Error::Net(_)) => break,
+            Err(_) => {}
+        }
+    }
+    // Скасували встановлення модів: гру не запускаємо.
+    let r = task.check();
+    task.finish(&r);
+    r
 }
 
 /// Чи підходить встановлена версія мода поточній версії гри збірки.

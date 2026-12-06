@@ -141,7 +141,7 @@ pub fn builtin() -> Featured {
         port: 25565,
         mc_version: "1.21.11".into(),
         loader: "fabric".into(),
-        mods: vec!["simple-voice-chat".into()],
+        mods: ["simple-voice-chat", "fastpackload", "instantreload", "packforge", "resourcepackcached", "zenyfast", "patpat"].map(String::from).to_vec(),
         website: Some("https://shotam.today".into()),
         description_uk: "Український сервер виживання з власними плагінами, косметикою й голосовим чатом.".into(),
         description_en: "Ukrainian survival server with custom plugins, cosmetics and voice chat.".into(),
