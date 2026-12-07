@@ -675,11 +675,27 @@ pub async fn featured_play(state: S<'_>) -> Result<String> {
 
 /// Дотягує в збірку сервера моди з його списку: нові з'являються в гравців при наступному запуску.
 async fn sync_featured_mods(ctx: &Ctx, inst: &Instance, f: &servers::Featured) -> Result<()> {
+    let mods_dir = ctx.paths.game_dir(&inst.id).join("mods");
+    for slug in &f.remove_mods {
+        let p = match modrinth::project(ctx, slug).await {
+            Ok(p) => p,
+            Err(Error::Net(_)) => break,
+            Err(_) => continue,
+        };
+        let Some(pid) = p["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        for name in content::Index::load(&ctx.paths, &inst.id).files_of(pid) {
+            for file in [name.clone(), format!("{name}.disabled")] {
+                if mods_dir.join(&file).exists() {
+                    // Файл зайнятий: граємо як є, наступний запуск спробує знову.
+                    let _ = content::remove(&ctx.paths, &inst.id, Kind::Mods, &file);
+                }
+            }
+        }
+    }
     if f.mods.is_empty() {
         return Ok(());
     }
     let task = ctx.task_for(f.name.clone(), &inst.id);
-    let mods_dir = ctx.paths.game_dir(&inst.id).join("mods");
     for slug in &f.mods {
         // Без модів (голосовий чат) грати однаково можна, тому помилку не блокуємо.
         match modrinth::project(ctx, slug).await {

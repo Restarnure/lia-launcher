@@ -61,12 +61,15 @@ Client ID схваленого застосунку Azure вшитий у `BUILT
   "port": 25565,
   "mcVersion": "1.21.11",
   "loader": "fabric",
-  "mods": ["simple-voice-chat", "fastpackload", "instantreload", "packforge", "resourcepackcached", "zenyfast", "patpat"],
+  "mods": ["simple-voice-chat", "fastpackload", "instantreload", "packforge", "resourcepackcached", "patpat"],
+  "removeMods": ["zenyfast"],
   "website": "https://shotam.today",
   "descriptionUk": "Український сервер виживання…",
   "descriptionEn": "Ukrainian survival server…"
 }
 ```
+
+`removeMods` прибирає моди зі збірки гравця при наступному запуску (ZenyFast валив гру на файлі з пробілом у ресурспаку гравця).
 
 Коли сервер змінить версію гри, збірка гравця оновиться при наступному натисканні кнопки на картці.
 

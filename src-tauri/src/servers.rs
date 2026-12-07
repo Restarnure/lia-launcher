@@ -123,6 +123,9 @@ pub struct Featured {
     /// Модрінт-слаги модів, що ставляться в збірку сервера.
     #[serde(default)]
     pub mods: Vec<String>,
+    /// Модрінт-слаги модів, які треба прибрати зі збірки (наприклад, що валять гру).
+    #[serde(default)]
+    pub remove_mods: Vec<String>,
     #[serde(default)]
     pub website: Option<String>,
     #[serde(default)]
@@ -141,7 +144,9 @@ pub fn builtin() -> Featured {
         port: 25565,
         mc_version: "1.21.11".into(),
         loader: "fabric".into(),
-        mods: ["simple-voice-chat", "fastpackload", "instantreload", "packforge", "resourcepackcached", "zenyfast", "patpat"].map(String::from).to_vec(),
+        mods: ["simple-voice-chat", "fastpackload", "instantreload", "packforge", "resourcepackcached", "patpat"].map(String::from).to_vec(),
+        // ZenyFast валить гру на файлі з пробілом у будь-якому ресурспаку гравця.
+        remove_mods: vec!["zenyfast".into()],
         website: Some("https://shotam.today".into()),
         description_uk: "Український сервер виживання з власними плагінами, косметикою й голосовим чатом.".into(),
         description_en: "Ukrainian survival server with custom plugins, cosmetics and voice chat.".into(),
@@ -150,7 +155,7 @@ pub fn builtin() -> Featured {
 
 fn valid(f: &Featured) -> bool {
     let host_ok = !f.address.is_empty() && f.address.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    let mods_ok = f.mods.iter().all(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    let mods_ok = f.mods.iter().chain(&f.remove_mods).all(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     // Назва стає назвою збірки: з недопустимою кнопка «Грати» не створила б її.
     let name_ok = crate::instances::validate_name(&f.name).is_ok();
     host_ok && mods_ok && name_ok && crate::mojang::install::check_id(&f.mc_version).is_ok() && LOADERS.contains(&f.loader.as_str()) && f.id == "shotam"
