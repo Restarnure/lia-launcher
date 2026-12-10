@@ -61,8 +61,8 @@ Client ID схваленого застосунку Azure вшитий у `BUILT
   "port": 25565,
   "mcVersion": "1.21.11",
   "loader": "fabric",
-  "mods": ["simple-voice-chat", "fastpackload", "instantreload", "packforge", "resourcepackcached", "patpat"],
-  "removeMods": ["zenyfast"],
+  "mods": ["simple-voice-chat", "fastpackload", "instantreload", "packforge", "patpat"],
+  "removeMods": ["zenyfast", "resourcepackcached"],
   "website": "https://shotam.today",
   "descriptionUk": "Український сервер виживання…",
   "descriptionEn": "Ukrainian survival server…"
