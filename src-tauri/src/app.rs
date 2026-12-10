@@ -692,10 +692,38 @@ async fn sync_featured_mods(ctx: &Ctx, inst: &Instance, f: &servers::Featured) -
             }
         }
     }
-    if f.mods.is_empty() {
+    // Моди за посиланням, яких у списку вже немає: нова версія чи переїзд на Modrinth.
+    let index = content::Index::load(&ctx.paths, &inst.id);
+    for name in index.files_of(servers::DIRECT) {
+        if f.direct_mods.iter().any(|d| d.file == name) {
+            continue;
+        }
+        for file in [name.clone(), format!("{name}.disabled")] {
+            if mods_dir.join(&file).exists() {
+                let _ = content::remove(&ctx.paths, &inst.id, Kind::Mods, &file);
+            }
+        }
+    }
+    if f.mods.is_empty() && f.direct_mods.is_empty() {
         return Ok(());
     }
     let task = ctx.task_for(f.name.clone(), &inst.id);
+    for d in &f.direct_mods {
+        let same = index.get(Kind::Mods, &d.file).is_some_and(|m| m.project_id == servers::DIRECT && m.version_id.eq_ignore_ascii_case(&d.sha1));
+        if same && (mods_dir.join(&d.file).exists() || mods_dir.join(format!("{}.disabled", d.file)).exists()) {
+            continue;
+        }
+        let dl = crate::net::Dl::new(d.url.clone(), mods_dir.join(&d.file), Some(d.sha1.clone()), None);
+        match crate::net::download(&ctx.http, &dl, Some(&task)).await {
+            Ok(()) => {
+                let meta = content::Meta { project_id: servers::DIRECT.into(), version_id: d.sha1.clone(), version_number: d.sha1[..8].into(), title: d.file.clone(), ..Default::default() };
+                let _ = content::Index::update(&ctx.paths, &inst.id, |i| i.set(Kind::Mods, &d.file, meta));
+            }
+            Err(Error::Cancelled) => break,
+            // Сайт недоступний: граємо без мода, наступний запуск спробує знову.
+            Err(_) => {}
+        }
+    }
     for slug in &f.mods {
         // Без модів (голосовий чат) грати однаково можна, тому помилку не блокуємо.
         match modrinth::project(ctx, slug).await {

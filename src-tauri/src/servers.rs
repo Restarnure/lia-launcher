@@ -126,12 +126,27 @@ pub struct Featured {
     /// Модрінт-слаги модів, які треба прибрати зі збірки (наприклад, що валять гру).
     #[serde(default)]
     pub remove_mods: Vec<String>,
+    /// Моди за прямим посиланням з shotam.today, поки їх немає на Modrinth.
+    /// Файл, якого вже немає в списку (нова версія, переїзд на Modrinth), лаунчер прибирає.
+    #[serde(default)]
+    pub direct_mods: Vec<DirectMod>,
     #[serde(default)]
     pub website: Option<String>,
     #[serde(default)]
     pub description_uk: String,
     #[serde(default)]
     pub description_en: String,
+}
+
+/// Мітка `projectId` у content.json для модів, поставлених за прямим посиланням.
+pub const DIRECT: &str = "direct";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DirectMod {
+    /// Ім'я файлу в теці mods.
+    pub file: String,
+    pub url: String,
+    pub sha1: String,
 }
 
 /// Вбудовані налаштування. Сервер може перевизначити їх файлом https://shotam.today/launcher.json
@@ -149,6 +164,7 @@ pub fn builtin() -> Featured {
         // ResourcePackCached 1.3.0 знімає всі паки сервера, яких не було в останньому надсиланні:
         // додатковий пак (/платівки) викидав пак ItemsAdder.
         remove_mods: vec!["zenyfast".into(), "resourcepackcached".into()],
+        direct_mods: vec![],
         website: Some("https://shotam.today".into()),
         description_uk: "Український сервер виживання з власними плагінами, косметикою й голосовим чатом.".into(),
         description_en: "Ukrainian survival server with custom plugins, cosmetics and voice chat.".into(),
@@ -158,9 +174,18 @@ pub fn builtin() -> Featured {
 fn valid(f: &Featured) -> bool {
     let host_ok = !f.address.is_empty() && f.address.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     let mods_ok = f.mods.iter().chain(&f.remove_mods).all(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    // Лише з нашого сайту, лише .jar з простим ім'ям і перевіркою SHA-1.
+    let direct_ok = f.direct_mods.iter().all(|d| {
+        d.url.starts_with("https://shotam.today/")
+            && d.file.ends_with(".jar")
+            && !d.file.starts_with('.')
+            && d.file.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c))
+            && d.sha1.len() == 40
+            && d.sha1.chars().all(|c| c.is_ascii_hexdigit())
+    });
     // Назва стає назвою збірки: з недопустимою кнопка «Грати» не створила б її.
     let name_ok = crate::instances::validate_name(&f.name).is_ok();
-    host_ok && mods_ok && name_ok && crate::mojang::install::check_id(&f.mc_version).is_ok() && LOADERS.contains(&f.loader.as_str()) && f.id == "shotam"
+    host_ok && mods_ok && direct_ok && name_ok && crate::mojang::install::check_id(&f.mc_version).is_ok() && LOADERS.contains(&f.loader.as_str()) && f.id == "shotam"
 }
 
 pub async fn featured(ctx: &Ctx) -> Featured {
