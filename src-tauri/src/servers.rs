@@ -193,13 +193,31 @@ fn valid(f: &Featured) -> bool {
     host_ok && mods_ok && direct_ok && name_ok && crate::mojang::install::check_id(&f.mc_version).is_ok() && LOADERS.contains(&f.loader.as_str()) && f.id == "shotam"
 }
 
+/// launcher.json приймаємо лише з підписом `launcher.json.sig` ключем оновлень ЛІЯ (той самий
+/// pubkey, що в tauri.conf.json; приватний ключ лише на ПК автора): злам сайту не підмінить
+/// гравцям моди чи адресу сервера, лаунчер тоді візьме вбудований список.
+fn signed(json: &[u8], sig_b64: &str) -> bool {
+    use base64::Engine;
+    use minisign_verify::{PublicKey, Signature};
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.decode(s.trim()).ok().and_then(|b| String::from_utf8(b).ok());
+    let Ok(conf) = serde_json::from_str::<serde_json::Value>(include_str!("../tauri.conf.json")) else { return false };
+    let Some(key) = conf["plugins"]["updater"]["pubkey"].as_str().and_then(b64).and_then(|k| PublicKey::decode(&k).ok()) else { return false };
+    let Some(sig) = b64(sig_b64).and_then(|s| Signature::decode(&s).ok()) else { return false };
+    key.verify(json, &sig, false).is_ok()
+}
+
 pub async fn featured(ctx: &Ctx) -> Featured {
+    let get = |url: &'static str| async move {
+        let resp = ctx.http.get(url).timeout(Duration::from_secs(4)).send().await.ok()?.error_for_status().ok()?;
+        resp.bytes().await.ok()
+    };
     let remote = async {
-        let resp = ctx.http.get("https://shotam.today/launcher.json").timeout(Duration::from_secs(4)).send().await.ok()?;
-        if !resp.status().is_success() {
+        let (json, sig) = tokio::join!(get("https://shotam.today/launcher.json"), get("https://shotam.today/launcher.json.sig"));
+        let (json, sig) = (json?, sig?);
+        if !signed(&json, std::str::from_utf8(&sig).ok()?) {
             return None;
         }
-        resp.json::<Featured>().await.ok().filter(valid).map(|f| Featured { remote: true, ..f })
+        serde_json::from_slice::<Featured>(&json).ok().filter(valid).map(|f| Featured { remote: true, ..f })
     };
     remote.await.unwrap_or_else(builtin)
 }
@@ -489,5 +507,18 @@ mod tests {
         assert!(!super::valid(&with("../shotam.jar", "https://shotam.today/mod/shotam.jar", sha)));
         assert!(!super::valid(&with("shotam.zip", "https://shotam.today/mod/shotam.zip", sha)));
         assert!(!super::valid(&with("shotam.jar", "https://shotam.today/mod/shotam.jar", "xyz")));
+    }
+
+    #[test]
+    fn launcher_json_signature() {
+        // Зразок підписано ключем оновлень (npx tauri signer sign), як і справжній launcher.json.
+        let json = include_bytes!("testdata/launcher.json");
+        let sig = include_str!("testdata/launcher.json.sig");
+        assert!(super::signed(json, sig));
+        let mut tampered = json.to_vec();
+        tampered.push(b' ');
+        assert!(!super::signed(&tampered, sig));
+        assert!(!super::signed(json, ""));
+        assert!(!super::signed(json, "bm90IGEgc2lnbmF0dXJl"));
     }
 }

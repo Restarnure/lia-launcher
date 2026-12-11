@@ -2307,6 +2307,7 @@ dependencies = [
  "futures",
  "hex",
  "md-5",
+ "minisign-verify",
  "png",
  "rand",
  "regex-lite",

@@ -1,0 +1,14 @@
+{
+  "id": "shotam",
+  "name": "Shotam",
+  "address": "shotam.today",
+  "port": 25565,
+  "mcVersion": "1.21.11",
+  "loader": "fabric",
+  "mods": ["simple-voice-chat", "fastpackload", "instantreload", "packforge", "patpat"],
+  "removeMods": ["zenyfast", "resourcepackcached"],
+  "directMods": [{"file": "shotam-1.1.1.jar", "url": "https://shotam.today/mod/shotam-1.1.1.jar", "sha1": "672793dfa5537429488ca32f47c7406fbec67470"}],
+  "website": "https://shotam.today",
+  "descriptionUk": "Український сервер виживання з власними плагінами, косметикою й голосовим чатом.",
+  "descriptionEn": "Ukrainian survival server with custom plugins, cosmetics and voice chat."
+}
