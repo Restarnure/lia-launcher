@@ -130,6 +130,10 @@ pub struct Featured {
     /// Файл, якого вже немає в списку (нова версія, переїзд на Modrinth), лаунчер прибирає.
     #[serde(default)]
     pub direct_mods: Vec<DirectMod>,
+    /// Список прийшов з launcher.json. Вбудований (сайт недоступний чи файл зіпсований)
+    /// не знає модів за посиланням, тож за ним нічого не прибираємо.
+    #[serde(skip)]
+    pub remote: bool,
     #[serde(default)]
     pub website: Option<String>,
     #[serde(default)]
@@ -165,6 +169,7 @@ pub fn builtin() -> Featured {
         // додатковий пак (/платівки) викидав пак ItemsAdder.
         remove_mods: vec!["zenyfast".into(), "resourcepackcached".into()],
         direct_mods: vec![],
+        remote: false,
         website: Some("https://shotam.today".into()),
         description_uk: "Український сервер виживання з власними плагінами, косметикою й голосовим чатом.".into(),
         description_en: "Ukrainian survival server with custom plugins, cosmetics and voice chat.".into(),
@@ -182,7 +187,7 @@ fn valid(f: &Featured) -> bool {
             && d.file.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c))
             && d.sha1.len() == 40
             && d.sha1.chars().all(|c| c.is_ascii_hexdigit())
-    });
+    }) && f.direct_mods.iter().enumerate().all(|(i, d)| f.direct_mods[..i].iter().all(|p| p.file != d.file));
     // Назва стає назвою збірки: з недопустимою кнопка «Грати» не створила б її.
     let name_ok = crate::instances::validate_name(&f.name).is_ok();
     host_ok && mods_ok && direct_ok && name_ok && crate::mojang::install::check_id(&f.mc_version).is_ok() && LOADERS.contains(&f.loader.as_str()) && f.id == "shotam"
@@ -194,7 +199,7 @@ pub async fn featured(ctx: &Ctx) -> Featured {
         if !resp.status().is_success() {
             return None;
         }
-        resp.json::<Featured>().await.ok().filter(valid)
+        resp.json::<Featured>().await.ok().filter(valid).map(|f| Featured { remote: true, ..f })
     };
     remote.await.unwrap_or_else(builtin)
 }

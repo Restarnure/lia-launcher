@@ -693,21 +693,14 @@ async fn sync_featured_mods(ctx: &Ctx, inst: &Instance, f: &servers::Featured) -
         }
     }
     // Моди за посиланням, яких у списку вже немає: нова версія чи переїзд на Modrinth.
+    // Лише за списком із сайту: вбудований їх не знає, і збій сайту не має прибирати мод.
     let index = content::Index::load(&ctx.paths, &inst.id);
-    for name in index.files_of(servers::DIRECT) {
-        if f.direct_mods.iter().any(|d| d.file == name) {
-            continue;
-        }
-        for file in [name.clone(), format!("{name}.disabled")] {
-            if mods_dir.join(&file).exists() {
-                let _ = content::remove(&ctx.paths, &inst.id, Kind::Mods, &file);
-            }
-        }
-    }
-    if f.mods.is_empty() && f.direct_mods.is_empty() {
+    let stale: Vec<String> = if f.remote { index.files_of(servers::DIRECT).into_iter().filter(|n| !f.direct_mods.iter().any(|d| &d.file == n)).collect() } else { Vec::new() };
+    if f.mods.is_empty() && f.direct_mods.is_empty() && stale.is_empty() {
         return Ok(());
     }
     let task = ctx.task_for(f.name.clone(), &inst.id);
+    let mut direct_ok = true;
     for d in &f.direct_mods {
         let same = index.get(Kind::Mods, &d.file).is_some_and(|m| m.project_id == servers::DIRECT && m.version_id.eq_ignore_ascii_case(&d.sha1));
         if same && (mods_dir.join(&d.file).exists() || mods_dir.join(format!("{}.disabled", d.file)).exists()) {
@@ -719,9 +712,22 @@ async fn sync_featured_mods(ctx: &Ctx, inst: &Instance, f: &servers::Featured) -
                 let meta = content::Meta { project_id: servers::DIRECT.into(), version_id: d.sha1.clone(), version_number: d.sha1[..8].into(), title: d.file.clone(), ..Default::default() };
                 let _ = content::Index::update(&ctx.paths, &inst.id, |i| i.set(Kind::Mods, &d.file, meta));
             }
-            Err(Error::Cancelled) => break,
-            // Сайт недоступний: граємо без мода, наступний запуск спробує знову.
-            Err(_) => {}
+            Err(Error::Cancelled) => {
+                direct_ok = false;
+                break;
+            }
+            // Сайт недоступний: граємо з тим, що є, наступний запуск спробує знову.
+            Err(_) => direct_ok = false,
+        }
+    }
+    // Старі прибираємо лише після нових: невдале завантаження не лишає гравця без мода.
+    if direct_ok {
+        for name in stale {
+            for file in [name.clone(), format!("{name}.disabled")] {
+                if mods_dir.join(&file).exists() {
+                    let _ = content::remove(&ctx.paths, &inst.id, Kind::Mods, &file);
+                }
+            }
         }
     }
     for slug in &f.mods {
@@ -1499,6 +1505,15 @@ mod tests {
         let modified = std::fs::metadata(&jar).unwrap().modified().unwrap();
         sync_featured_mods(&ctx, &inst, &f).await.unwrap();
         assert_eq!(std::fs::metadata(&jar).unwrap().modified().unwrap(), modified, "качав удруге");
+        // Сайт недоступний (вбудований список): мод лишається.
+        let offline = servers::Featured { mods: vec![], remove_mods: vec![], ..servers::builtin() };
+        sync_featured_mods(&ctx, &inst, &offline).await.unwrap();
+        assert!(jar.exists(), "збій сайту прибрав мод");
+        // Нова версія не завантажилась: стара лишається.
+        let broken = servers::DirectMod { file: "shotam-9.9.9.jar".into(), url: "https://shotam.today/mod/nope-9.9.9.jar".into(), sha1: "0".repeat(40) };
+        let bump = servers::Featured { direct_mods: vec![broken], ..f.clone() };
+        sync_featured_mods(&ctx, &inst, &bump).await.unwrap();
+        assert!(jar.exists(), "стару версію прибрано, хоч нова не завантажилась");
         f.direct_mods.clear();
         sync_featured_mods(&ctx, &inst, &f).await.unwrap();
         assert!(!jar.exists(), "мод, якого нема в списку, лишився");
