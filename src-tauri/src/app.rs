@@ -1478,6 +1478,33 @@ mod tests {
         assert!(set.lock().unwrap().is_empty());
     }
 
+    /// Мод за посиланням з бойового shotam.today/launcher.json: ставиться, вдруге не качається,
+    /// зникає зі збірки, коли його прибрали зі списку. Мережа, тому вручну:
+    ///   cargo test --lib featured_direct_mods -- --ignored
+    #[tokio::test]
+    #[ignore]
+    async fn featured_direct_mods() {
+        let root = std::env::temp_dir().join(format!("lia-direct-test-{}", std::process::id()));
+        let ctx = Ctx { paths: Paths::new(root.clone()), http: crate::net::client(), emit: Arc::new(|_, _| {}), concurrency: 4 };
+        let mut f = servers::featured(&ctx).await;
+        assert!(!f.direct_mods.is_empty(), "на сайті немає directMods (або launcher.json не пройшов valid)");
+        // Лише моди за посиланням: Modrinth тут не потрібен.
+        f.mods.clear();
+        f.remove_mods.clear();
+        let inst = instances::create(&ctx.paths, NewInstance { name: "Shotam".into(), mc_version: f.mc_version.clone(), loader: f.loader.clone(), loader_version: None, icon: None }).unwrap();
+        let jar = ctx.paths.game_dir(&inst.id).join("mods").join(&f.direct_mods[0].file);
+        sync_featured_mods(&ctx, &inst, &f).await.unwrap();
+        let bytes = std::fs::read(&jar).expect("мод не встановився");
+        assert!(bytes.starts_with(b"PK"), "замість jar прийшло щось інше");
+        let modified = std::fs::metadata(&jar).unwrap().modified().unwrap();
+        sync_featured_mods(&ctx, &inst, &f).await.unwrap();
+        assert_eq!(std::fs::metadata(&jar).unwrap().modified().unwrap(), modified, "качав удруге");
+        f.direct_mods.clear();
+        sync_featured_mods(&ctx, &inst, &f).await.unwrap();
+        assert!(!jar.exists(), "мод, якого нема в списку, лишився");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn instance_edits_and_ids() {
         let root = std::env::temp_dir().join(format!("lia-app-test-{}", std::process::id()));

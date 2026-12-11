@@ -469,4 +469,20 @@ mod tests {
         let long = super::Featured { name: "S".repeat(49), ..super::builtin() };
         assert!(!super::valid(&long));
     }
+
+    #[test]
+    fn direct_mods() {
+        // Як у shotam.today/launcher.json: невалідний файл відкинув би весь список сервера.
+        let json = r#"{"id":"shotam","name":"Shotam","address":"shotam.today","port":25565,"mcVersion":"1.21.11","loader":"fabric",
+            "mods":["simple-voice-chat"],"removeMods":["zenyfast"],
+            "directMods":[{"file":"shotam-1.1.1.jar","url":"https://shotam.today/mod/shotam-1.1.1.jar","sha1":"672793dfa5537429488ca32f47c7406fbec67470"}]}"#;
+        let f: super::Featured = serde_json::from_str(json).unwrap();
+        assert!(super::valid(&f));
+        let with = |file: &str, url: &str, sha1: &str| super::Featured { direct_mods: vec![super::DirectMod { file: file.into(), url: url.into(), sha1: sha1.into() }], ..f.clone() };
+        let sha = "672793dfa5537429488ca32f47c7406fbec67470";
+        assert!(!super::valid(&with("shotam.jar", "https://evil.example/shotam.jar", sha)));
+        assert!(!super::valid(&with("../shotam.jar", "https://shotam.today/mod/shotam.jar", sha)));
+        assert!(!super::valid(&with("shotam.zip", "https://shotam.today/mod/shotam.zip", sha)));
+        assert!(!super::valid(&with("shotam.jar", "https://shotam.today/mod/shotam.jar", "xyz")));
+    }
 }
